@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+.DS_Store
+snapshot.json
+INVENTORY.md
+test_errors.log

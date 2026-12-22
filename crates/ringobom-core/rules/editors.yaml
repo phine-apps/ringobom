@@ -1,0 +1,27 @@
+# Default declarative editor/IDE extension discovery rules.
+# Users can add or override entries in ~/.config/ringobom/editors.yaml
+# Supported formats:
+#   - vscode_json:    VS Code compatible extensions.json array
+#   - zed_index_json: Zed extensions/index.json object
+#   - dir_entries:    Directory listing of plugin subdirectories/files (e.g., JetBrains, Neovim)
+
+editors:
+  - name: vscode
+    format: vscode_json
+    manifest_path: "~/.vscode/extensions/extensions.json"
+
+  - name: cursor
+    format: vscode_json
+    manifest_path: "~/.cursor/extensions/extensions.json"
+
+  - name: windsurf
+    format: vscode_json
+    manifest_path: "~/.windsurf/extensions/extensions.json"
+
+  - name: antigravity
+    format: vscode_json
+    manifest_path: "~/.antigravity/extensions/extensions.json"
+
+  - name: zed
+    format: zed_index_json
+    manifest_path: "~/Library/Application Support/Zed/extensions/index.json"

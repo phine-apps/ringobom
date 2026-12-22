@@ -1,0 +1,21 @@
+[package]
+name = "ringobom-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI frontend for ringobom"
+
+[[bin]]
+name = "ringobom"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+ringobom-core = { version = "0.2.0", path = "../ringobom-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true

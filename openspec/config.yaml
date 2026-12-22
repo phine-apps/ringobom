@@ -1,0 +1,37 @@
+schema: spec-driven
+
+context: |
+  Project: ringobom — Unified Workstation BOM & Inventory CLI for macOS developers.
+  Language: Rust (Cargo workspace: crates/ringobom-core + crates/ringobom-cli).
+  Architecture:
+    - ringobom-core is a pure library crate with zero CLI/stdout coupling so future UIs
+      (local Web UI via axum or macOS native app via Tauri v2) can call it directly.
+    - ringobom-cli is a thin clap-based CLI wrapper over ringobom-core.
+    - All collectors MUST be read-only and offline by default.
+    - Never execute or start stdio MCP servers during static scans.
+    - Secrets (API keys, tokens, passwords) MUST be redacted at parse time; only key names
+      and presence flags may be stored. Home paths MUST be normalized to `~`.
+    - All serialized outputs (snapshot.json, INVENTORY.md) MUST be deterministically sorted
+      for clean git diffs.
+  Language & Writing Convention:
+    - Write proposal, design, tasks, and spec descriptions in English.
+    - Keep OpenSpec structural headings (`## ADDED Requirements`, `## MODIFIED Requirements`,
+      `## REMOVED Requirements`), requirement keywords (`SHALL`, `MUST`, `SHOULD`), and
+      scenario keywords (`#### Scenario:`, `**GIVEN**`, `**WHEN**`, `**THEN**`) consistent
+      so `openspec validate` works reliably.
+  Testing:
+    - Unit and integration tests MUST use filesystem fixtures under `tests/fixtures/`
+      so tests pass identically on Linux CI and macOS without touching the host machine.
+
+rules:
+  proposal:
+    - Keep proposals focused and concise (under 400 words).
+    - Always list affected capabilities explicitly.
+  specs:
+    - Every requirement MUST include at least one concrete `#### Scenario:` with WHEN/THEN.
+    - Specify deterministic ordering and redaction guarantees wherever data is persisted.
+  design:
+    - Document trade-offs and rejected alternatives clearly.
+    - Preserve strict boundary between ringobom-core (library) and ringobom-cli (binary).
+  tasks:
+    - Keep tasks small, verifiable, and ordered from core model -> collectors -> CLI -> tests.

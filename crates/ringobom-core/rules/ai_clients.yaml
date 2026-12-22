@@ -1,0 +1,69 @@
+# Declarative AI client & agent configuration paths for ringobom.
+# Users can override or extend this file at ~/.config/ringobom/ai_clients.yaml.
+
+version: 1
+
+global_clients:
+  - id: claude-desktop
+    display_name: Claude Desktop
+    mcp_configs:
+      - "~/Library/Application Support/Claude/claude_desktop_config.json"
+    mcp_json_key: "mcpServers"
+
+  - id: claude-code
+    display_name: Claude Code
+    mcp_configs:
+      - "~/.claude.json"
+      - "~/.claude/settings.json"
+    mcp_json_key: "mcpServers"
+    skill_dirs:
+      - "~/.claude/skills"
+    hook_files:
+      - "~/.claude/settings.json"
+    instruction_files:
+      - "~/.claude/CLAUDE.md"
+
+  - id: cursor
+    display_name: Cursor
+    mcp_configs:
+      - "~/.cursor/mcp.json"
+    mcp_json_key: "mcpServers"
+
+  - id: vscode
+    display_name: Visual Studio Code
+    mcp_configs:
+      - "~/Library/Application Support/Code/User/mcp.json"
+    mcp_json_key: "servers"
+
+  - id: gemini-cli
+    display_name: Gemini CLI
+    mcp_configs:
+      - "~/.gemini/settings.json"
+    mcp_json_key: "mcpServers"
+    instruction_files:
+      - "~/.gemini/GEMINI.md"
+
+  - id: codex
+    display_name: Codex
+    mcp_configs:
+      - "~/.codex/config.toml"
+    mcp_json_key: "mcp_servers"
+    skill_dirs:
+      - "~/.agents/skills"
+
+project_patterns:
+  mcp_configs:
+    - ".mcp.json"
+    - ".agents/mcp_config.json"
+    - ".cursor/mcp.json"
+  skill_dirs:
+    - ".agents/skills"
+    - ".claude/skills"
+  hook_files:
+    - ".agents/hooks.json"
+    - ".claude/settings.json"
+  instruction_files:
+    - "AGENTS.md"
+    - ".agents/AGENTS.md"
+    - "CLAUDE.md"
+    - "GEMINI.md"
