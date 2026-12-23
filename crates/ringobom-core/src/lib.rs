@@ -9,8 +9,10 @@ pub mod config;
 pub mod diff;
 pub mod export;
 pub mod model;
+pub mod query;
 pub mod redact;
 pub mod scanners;
+pub mod updates;
 
 use std::path::PathBuf;
 
@@ -24,7 +26,7 @@ use crate::collectors::launchd::LaunchdCollector;
 use crate::collectors::macos_app::MacOsAppCollector;
 use crate::collectors::path_bin::PathBinaryCollector;
 use crate::collectors::pkg_receipt::PkgReceiptCollector;
-use crate::collectors::project::ProjectCollector;
+use crate::collectors::project::{GlobalCliCollector, ProjectCollector};
 use crate::collectors::{Collector, CollectorContext, CommandRunner, SystemCommandRunner};
 use crate::config::Config;
 use crate::model::{CollectorCoverage, HostInfo, Snapshot};
@@ -60,6 +62,51 @@ pub fn run_scan(config: &Config) -> Result<Snapshot> {
     let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let runner = SystemCommandRunner::default();
     run_scan_with_runner(config, home_dir, &runner)
+}
+
+/// Runs a lightweight read-only scan of component-producing collectors only
+/// (Homebrew, macOS `.app` bundles, global CLIs, and unmanaged PATH binaries),
+/// skipping project repository walks, LaunchAgents, `.pkg` receipts, editor extensions, and AI configs.
+pub fn run_component_scan(config: &Config) -> Result<Snapshot> {
+    let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let runner = SystemCommandRunner::default();
+    run_component_scan_with_runner(config, home_dir, &runner)
+}
+
+/// Runs a component-only read-only scan with an injectable `CommandRunner` and `home_dir`.
+pub fn run_component_scan_with_runner(
+    config: &Config,
+    home_dir: PathBuf,
+    runner: &dyn CommandRunner,
+) -> Result<Snapshot> {
+    let mut snapshot = Snapshot::new(HostInfo::default(), Utc::now());
+    let ctx = CollectorContext {
+        config,
+        home_dir: home_dir.clone(),
+        runner,
+    };
+
+    let collectors: Vec<Box<dyn Collector>> = vec![
+        Box::new(BrewCollector),
+        Box::new(MacOsAppCollector),
+        Box::new(GlobalCliCollector),
+        Box::new(PathBinaryCollector),
+    ];
+
+    for collector in collectors {
+        if let Err(err) = collector.collect(&ctx, &mut snapshot) {
+            snapshot
+                .warnings
+                .push(format!("collector '{}' error: {err}", collector.name()));
+        }
+    }
+
+    for warning in &mut snapshot.warnings {
+        *warning = normalize_home_path(warning, &home_dir);
+    }
+
+    snapshot.normalize();
+    Ok(snapshot)
 }
 
 /// Runs a full read-only workstation scan with an injectable `CommandRunner` and `home_dir`.
@@ -278,5 +325,57 @@ mod tests {
             .collect();
         assert_eq!(editor_cov.len(), 1);
         assert_eq!(editor_cov[0].item_count, 1);
+    }
+
+    #[test]
+    fn component_scan_collects_apps_without_scanning_projects_or_ai_configs() {
+        let tmp =
+            std::env::temp_dir().join(format!("ringobom_comp_scan_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let app_contents = tmp.join("Applications").join("Sample.app").join("Contents");
+        let repo_dir = tmp.join("apps").join("demo");
+        let claude_dir = tmp.join(".claude");
+        std::fs::create_dir_all(&app_contents).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+
+        std::fs::write(
+            app_contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Sample</string>
+  <key>CFBundleShortVersionString</key><string>1.2.3</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        std::fs::write(repo_dir.join("Cargo.lock"), "").unwrap();
+        // Malformed AI config would emit a warning if AiAgentCollector ran
+        std::fs::write(claude_dir.join("settings.json"), "{ invalid json").unwrap();
+
+        let cfg = Config {
+            project_roots: vec!["~/apps".into()],
+            app_dirs: vec!["~/Applications".into()],
+            launch_agent_dirs: vec![],
+            binary_dirs: vec![],
+            ..Config::default()
+        };
+
+        let snap = run_component_scan_with_runner(&cfg, tmp.clone(), &NoopRunner).unwrap();
+        assert_eq!(snap.components.len(), 1);
+        assert_eq!(snap.components[0].name, "Sample");
+        assert!(snap.projects.is_empty());
+        assert!(snap.mcp_servers.is_empty());
+        assert!(snap.hook_files.is_empty());
+        assert!(
+            !snap
+                .warnings
+                .iter()
+                .any(|w| w.contains("settings.json") || w.contains("pkgutil")),
+            "unexpected non-component warnings: {:?}",
+            snap.warnings
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
