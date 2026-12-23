@@ -45,17 +45,24 @@ ringobom scan --output-dir ./inventory
 # 2. Include CVE checks via Trivy (or OSV-Scanner fallback)
 ringobom scan --output-dir ./inventory --with-cve
 
-# 3. Show deterministic diff between two snapshots (backward-compatible with v0.1)
+# 3. List installed apps/packages and their versions (from snapshot or live scan)
+ringobom list ./inventory/snapshot.json --source manual
+ringobom list --kind app --filter logi --json
+
+# 4. Opt-in online check for latest versions (Sparkle, Mac App Store, Homebrew, Cask API)
+ringobom list ./inventory/snapshot.json --source manual --check-updates
+
+# 5. Show deterministic diff between two snapshots (backward-compatible with v0.1)
 ringobom diff ./inventory/old.json ./inventory/snapshot.json
 
-# 4. Audit findings (exits with code 1 if any finding is HIGH or above)
+# 6. Audit findings (exits with code 1 if any finding is HIGH or above)
 ringobom audit ./inventory/snapshot.json --fail-on high
 
-# 5. Show lower-severity findings or filter by category
+# 7. Show lower-severity findings or filter by category
 ringobom audit ./inventory/snapshot.json --min-severity low
 ringobom audit ./inventory/snapshot.json --category vulnerability
 
-# 6. Export to CycloneDX 1.6 JSON (components[] + MCP services[])
+# 8. Export to CycloneDX 1.6 JSON (components[] + MCP services[])
 ringobom export ./inventory/snapshot.json --format cyclonedx > sbom.cdx.json
 ```
 

@@ -216,6 +216,8 @@ fn cli_completions_generates_zsh_and_bash_scripts() {
     let zsh_stdout = String::from_utf8_lossy(&zsh_out.stdout);
     assert!(zsh_stdout.contains("#compdef ringobom"));
     assert!(zsh_stdout.contains("--min-severity"));
+    assert!(zsh_stdout.contains("list"));
+    assert!(zsh_stdout.contains("--check-updates"));
 
     let bash_out = Command::new(bin_path())
         .args(["completions", "bash"])
@@ -225,4 +227,290 @@ fn cli_completions_generates_zsh_and_bash_scripts() {
     let bash_stdout = String::from_utf8_lossy(&bash_out.stdout);
     assert!(bash_stdout.contains("_ringobom"));
     assert!(bash_stdout.contains("complete -F"));
+}
+
+#[test]
+fn cli_list_filters_by_kind_source_filter_and_json() {
+    let tmp = unique_temp_dir("ringobom_cli_list");
+    fs::create_dir_all(&tmp).unwrap();
+
+    let mut snap = Snapshot::new(HostInfo::default(), Utc::now());
+    snap.components.push(Component {
+        name: "lghub".into(),
+        kind: ComponentKind::OsApp,
+        source: InstallSource::Manual,
+        version: Some("2026.8.1050085".into()),
+        bundle_id: Some("com.logi.ghub".into()),
+        source_path: Some("/Applications/lghub.app".into()),
+        has_auto_updater: Some(false),
+        metadata: BTreeMap::new(),
+    });
+    snap.components.push(Component {
+        name: "Amazon Kindle".into(),
+        kind: ComponentKind::OsApp,
+        source: InstallSource::MacAppStore,
+        version: Some("7.72".into()),
+        bundle_id: Some("com.amazon.Lassen".into()),
+        source_path: Some("/Applications/Amazon Kindle.app".into()),
+        has_auto_updater: Some(true),
+        metadata: BTreeMap::new(),
+    });
+    snap.components.push(Component {
+        name: "ripgrep".into(),
+        kind: ComponentKind::BrewFormula,
+        source: InstallSource::BrewFormula,
+        version: Some("14.1.0".into()),
+        bundle_id: None,
+        source_path: None,
+        has_auto_updater: Some(true),
+        metadata: BTreeMap::new(),
+    });
+    snap.components.push(Component {
+        name: "custom-bin".into(),
+        kind: ComponentKind::StrayBinary,
+        source: InstallSource::UnmanagedBinary,
+        version: None,
+        bundle_id: None,
+        source_path: Some("~/.local/bin/custom-bin".into()),
+        has_auto_updater: None,
+        metadata: BTreeMap::new(),
+    });
+    snap.normalize();
+
+    let snap_path = tmp.join("snap.json");
+    fs::write(&snap_path, to_json_pretty(&snap).unwrap()).unwrap();
+    let snap_arg = snap_path.to_str().unwrap();
+
+    // --source manual shows only manual app with version and path
+    let manual_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--source", "manual"])
+        .output()
+        .unwrap();
+    assert!(manual_out.status.success());
+    let manual_stdout = String::from_utf8_lossy(&manual_out.stdout);
+    assert!(manual_stdout.contains("NAME"));
+    assert!(manual_stdout.contains("VERSION"));
+    assert!(manual_stdout.contains("lghub"));
+    assert!(manual_stdout.contains("2026.8.1050085"));
+    assert!(manual_stdout.contains("/Applications/lghub.app"));
+    assert!(!manual_stdout.contains("Amazon Kindle"));
+    assert!(!manual_stdout.contains("ripgrep"));
+
+    // --kind app --filter matches bundle_id
+    let bundle_out = Command::new(bin_path())
+        .args([
+            "list",
+            snap_arg,
+            "--kind",
+            "app",
+            "--filter",
+            "com.logi.ghub",
+        ])
+        .output()
+        .unwrap();
+    assert!(bundle_out.status.success());
+    let bundle_stdout = String::from_utf8_lossy(&bundle_out.stdout);
+    assert!(bundle_stdout.contains("lghub"));
+    assert!(!bundle_stdout.contains("Amazon Kindle"));
+
+    // Missing version renders '-' for stray binary
+    let stray_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--kind", "stray"])
+        .output()
+        .unwrap();
+    assert!(stray_out.status.success());
+    let stray_stdout = String::from_utf8_lossy(&stray_out.stdout);
+    assert!(stray_stdout.contains("custom-bin"));
+    assert!(stray_stdout.contains("~/.local/bin/custom-bin"));
+    assert!(stray_stdout.lines().nth(1).unwrap().contains("  -  "));
+
+    // Missing path renders '-' for brew formula
+    let formula_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--kind", "formula"])
+        .output()
+        .unwrap();
+    assert!(formula_out.status.success());
+    let formula_stdout = String::from_utf8_lossy(&formula_out.stdout);
+    assert!(formula_stdout.contains("ripgrep"));
+    assert!(formula_stdout.lines().nth(1).unwrap().ends_with("  -"));
+
+    // Empty match in table mode
+    let empty_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--filter", "nonexistent-app"])
+        .output()
+        .unwrap();
+    assert!(empty_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&empty_out.stdout).trim(),
+        "No matching components."
+    );
+
+    // JSON mode with match
+    let json_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--source", "manual", "--json"])
+        .output()
+        .unwrap();
+    assert!(json_out.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let arr = parsed.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["name"], "lghub");
+    assert_eq!(arr[0]["version"], "2026.8.1050085");
+
+    // JSON mode with empty match
+    let empty_json = Command::new(bin_path())
+        .args(["list", snap_arg, "--filter", "nonexistent-app", "--json"])
+        .output()
+        .unwrap();
+    assert!(empty_json.status.success());
+    let empty_parsed: serde_json::Value = serde_json::from_slice(&empty_json.stdout).unwrap();
+    assert_eq!(empty_parsed.as_array().unwrap().len(), 0);
+
+    // Invalid --kind rejected
+    let bad_kind = Command::new(bin_path())
+        .args(["list", snap_arg, "--kind", "invalid_kind"])
+        .output()
+        .unwrap();
+    assert!(!bad_kind.status.success());
+
+    // Nonexistent snapshot path rejected
+    let missing_snap = Command::new(bin_path())
+        .args(["list", tmp.join("does_not_exist.json").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!missing_snap.status.success());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_list_live_scan_reads_app_bundle_without_writing_files() {
+    let tmp = unique_temp_dir("ringobom_cli_list_live");
+    let fake_home = tmp.join("home");
+    let work_dir = tmp.join("work");
+    let app_contents = fake_home
+        .join("Applications")
+        .join("DemoApp.app")
+        .join("Contents");
+    fs::create_dir_all(fake_home.join(".config").join("ringobom")).unwrap();
+    fs::create_dir_all(fake_home.join(".claude")).unwrap();
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&app_contents).unwrap();
+    // Malformed AI config must not produce warnings during component-only live list
+    fs::write(fake_home.join(".claude").join("settings.json"), "{ bad").unwrap();
+
+    fs::write(
+        fake_home
+            .join(".config")
+            .join("ringobom")
+            .join("config.toml"),
+        "project_roots = []\napp_dirs = [\"~/Applications\"]\nlaunch_agent_dirs = []\nbinary_dirs = []\nwith_cve = false\n",
+    )
+    .unwrap();
+
+    let plist_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>DemoApp</string>
+  <key>CFBundleShortVersionString</key><string>1.2.3</string>
+  <key>CFBundleIdentifier</key><string>com.example.demo</string>
+</dict>
+</plist>"#;
+    fs::write(app_contents.join("Info.plist"), plist_xml).unwrap();
+
+    let list_out = Command::new(bin_path())
+        .env("HOME", &fake_home)
+        .current_dir(&work_dir)
+        .args(["list", "--source", "manual"])
+        .output()
+        .unwrap();
+    assert!(
+        list_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&list_out.stdout);
+    let stderr = String::from_utf8_lossy(&list_out.stderr);
+    assert!(stdout.contains("DemoApp"));
+    assert!(stdout.contains("1.2.3"));
+    assert!(stdout.contains("~/Applications/DemoApp.app"));
+    assert!(
+        !stderr.contains("settings.json"),
+        "unexpected stderr: {stderr}"
+    );
+    assert!(!work_dir.join("snapshot.json").exists());
+    assert!(!work_dir.join("INVENTORY.md").exists());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_list_check_updates_handles_empty_and_apple_system_app_offline() {
+    let tmp = unique_temp_dir("ringobom_cli_list_updates");
+    fs::create_dir_all(&tmp).unwrap();
+
+    let mut snap = Snapshot::new(HostInfo::default(), Utc::now());
+    snap.components.push(Component {
+        name: "Safari".into(),
+        kind: ComponentKind::OsApp,
+        source: InstallSource::Manual,
+        version: Some("27.3".into()),
+        bundle_id: Some("com.apple.Safari".into()),
+        source_path: Some("/Applications/Safari.app".into()),
+        has_auto_updater: Some(false),
+        metadata: BTreeMap::new(),
+    });
+    snap.normalize();
+
+    let snap_path = tmp.join("snap.json");
+    fs::write(&snap_path, to_json_pretty(&snap).unwrap()).unwrap();
+    let snap_arg = snap_path.to_str().unwrap();
+
+    // Empty match avoids any network traffic and prints clean empty output
+    let empty_table = Command::new(bin_path())
+        .args([
+            "list",
+            snap_arg,
+            "--filter",
+            "nonexistent",
+            "--check-updates",
+        ])
+        .output()
+        .unwrap();
+    assert!(empty_table.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&empty_table.stdout).trim(),
+        "No matching components."
+    );
+
+    let empty_json = Command::new(bin_path())
+        .args([
+            "list",
+            snap_arg,
+            "--filter",
+            "nonexistent",
+            "--check-updates",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(empty_json.status.success());
+    let parsed_empty: serde_json::Value = serde_json::from_slice(&empty_json.stdout).unwrap();
+    assert_eq!(parsed_empty.as_array().unwrap().len(), 0);
+
+    // Apple system app returns unknown without hitting external catalogs
+    let safari_json = Command::new(bin_path())
+        .args(["list", snap_arg, "--check-updates", "--json"])
+        .output()
+        .unwrap();
+    assert!(safari_json.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&safari_json.stdout).unwrap();
+    let arr = parsed.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["component"]["name"], "Safari");
+    assert_eq!(arr[0]["status"], "unknown");
+    assert_eq!(arr[0]["note"], "Apple system app");
+
+    let _ = fs::remove_dir_all(&tmp);
 }

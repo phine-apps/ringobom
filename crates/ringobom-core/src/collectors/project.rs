@@ -4,12 +4,53 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use walkdir::{DirEntry, WalkDir};
 
-use crate::collectors::{Collector, CollectorContext};
+use crate::collectors::{Collector, CollectorContext, CommandRunner};
 use crate::config::Config;
 use crate::model::{Component, ComponentKind, InstallSource, ProjectSummary, Snapshot};
 use crate::redact::normalize_home_path;
 
 pub struct ProjectCollector;
+
+/// Collects global CLI tools (`uv tool`, `npm -g`, `cargo install`) without walking project repositories.
+pub struct GlobalCliCollector;
+
+impl GlobalCliCollector {
+    pub fn collect_global_clis(runner: &dyn CommandRunner) -> Vec<Component> {
+        let mut out = Vec::new();
+        if let Ok(res) = runner.run("uv", &["tool", "list"])
+            && res.success()
+        {
+            out.extend(ProjectCollector::parse_uv_tool_list(&res.stdout));
+        }
+
+        // `npm list -g` may exit with status 1 on peer dependency warnings while still emitting valid JSON.
+        if let Ok(res) = runner.run("npm", &["list", "-g", "--depth=0", "--json"])
+            && !res.stdout.trim().is_empty()
+        {
+            out.extend(ProjectCollector::parse_npm_global_json(&res.stdout));
+        }
+
+        if let Ok(res) = runner.run("cargo", &["install", "--list"])
+            && res.success()
+        {
+            out.extend(ProjectCollector::parse_cargo_install_list(&res.stdout));
+        }
+        out
+    }
+}
+
+impl Collector for GlobalCliCollector {
+    fn name(&self) -> &'static str {
+        "global_cli"
+    }
+
+    fn collect(&self, ctx: &CollectorContext<'_>, snapshot: &mut Snapshot) -> Result<()> {
+        snapshot
+            .components
+            .extend(Self::collect_global_clis(ctx.runner));
+        Ok(())
+    }
+}
 
 const LOCKFILE_ECOSYSTEMS: &[(&str, &str)] = &[
     ("uv.lock", "python-uv"),
@@ -189,32 +230,9 @@ impl Collector for ProjectCollector {
             snapshot.projects.extend(found);
         }
 
-        if let Ok(out) = ctx.runner.run("uv", &["tool", "list"])
-            && out.success()
-        {
-            snapshot
-                .components
-                .extend(Self::parse_uv_tool_list(&out.stdout));
-        }
-
-        // `npm list -g` may exit with status 1 on peer dependency warnings while still emitting valid JSON.
-        if let Ok(out) = ctx
-            .runner
-            .run("npm", &["list", "-g", "--depth=0", "--json"])
-            && !out.stdout.trim().is_empty()
-        {
-            snapshot
-                .components
-                .extend(Self::parse_npm_global_json(&out.stdout));
-        }
-
-        if let Ok(out) = ctx.runner.run("cargo", &["install", "--list"])
-            && out.success()
-        {
-            snapshot
-                .components
-                .extend(Self::parse_cargo_install_list(&out.stdout));
-        }
+        snapshot
+            .components
+            .extend(GlobalCliCollector::collect_global_clis(ctx.runner));
 
         Ok(())
     }

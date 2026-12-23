@@ -11,8 +11,10 @@ use ringobom_core::diff::{diff_snapshots, render_diff_text};
 use ringobom_core::export::cyclonedx::to_cyclonedx_json;
 use ringobom_core::export::markdown::to_markdown;
 use ringobom_core::export::to_json_pretty;
-use ringobom_core::model::{Severity, Snapshot};
-use ringobom_core::run_scan;
+use ringobom_core::model::{Component, ComponentKind, InstallSource, Severity, Snapshot};
+use ringobom_core::query::{ComponentFilter, filter_components};
+use ringobom_core::updates::{UpdateCheckResult, check_updates};
+use ringobom_core::{run_component_scan, run_scan};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SeverityArg {
@@ -45,6 +47,70 @@ enum ExportFormat {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ComponentKindArg {
+    #[value(name = "app", alias = "os-app")]
+    App,
+    #[value(name = "cask", alias = "brew-cask")]
+    Cask,
+    #[value(name = "formula", alias = "brew-formula")]
+    Formula,
+    #[value(name = "cli", alias = "global-cli")]
+    Cli,
+    #[value(name = "stray", alias = "stray-binary")]
+    Stray,
+}
+
+impl From<ComponentKindArg> for ComponentKind {
+    fn from(value: ComponentKindArg) -> Self {
+        match value {
+            ComponentKindArg::App => ComponentKind::OsApp,
+            ComponentKindArg::Cask => ComponentKind::BrewCask,
+            ComponentKindArg::Formula => ComponentKind::BrewFormula,
+            ComponentKindArg::Cli => ComponentKind::GlobalCli,
+            ComponentKindArg::Stray => ComponentKind::StrayBinary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum InstallSourceArg {
+    #[value(name = "manual")]
+    Manual,
+    #[value(name = "mas", alias = "mac-app-store")]
+    Mas,
+    #[value(name = "brew-cask")]
+    BrewCask,
+    #[value(name = "brew-formula")]
+    BrewFormula,
+    #[value(name = "uv-tool")]
+    UvTool,
+    #[value(name = "npm-global")]
+    NpmGlobal,
+    #[value(name = "cargo")]
+    Cargo,
+    #[value(name = "unmanaged-binary")]
+    UnmanagedBinary,
+    #[value(name = "unknown")]
+    Unknown,
+}
+
+impl From<InstallSourceArg> for InstallSource {
+    fn from(value: InstallSourceArg) -> Self {
+        match value {
+            InstallSourceArg::Manual => InstallSource::Manual,
+            InstallSourceArg::Mas => InstallSource::MacAppStore,
+            InstallSourceArg::BrewCask => InstallSource::BrewCask,
+            InstallSourceArg::BrewFormula => InstallSource::BrewFormula,
+            InstallSourceArg::UvTool => InstallSource::UvTool,
+            InstallSourceArg::NpmGlobal => InstallSource::NpmGlobal,
+            InstallSourceArg::Cargo => InstallSource::Cargo,
+            InstallSourceArg::UnmanagedBinary => InstallSource::UnmanagedBinary,
+            InstallSourceArg::Unknown => InstallSource::Unknown,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "ringobom",
@@ -64,6 +130,26 @@ enum Commands {
         output_dir: PathBuf,
         #[arg(long)]
         with_cve: bool,
+    },
+    /// List installed apps, packages, and tools with their versions
+    List {
+        /// Path to snapshot.json (if omitted, runs a read-only live scan)
+        snapshot: Option<PathBuf>,
+        /// Filter by component kind (app, cask, formula, cli, stray)
+        #[arg(long, value_enum)]
+        kind: Option<ComponentKindArg>,
+        /// Filter by install source (manual, mas, brew-cask, brew-formula, etc.)
+        #[arg(long, value_enum)]
+        source: Option<InstallSourceArg>,
+        /// Case-insensitive substring filter on name, bundle ID, or path
+        #[arg(short = 'f', long)]
+        filter: Option<String>,
+        /// Check latest available versions online (opt-in; Sparkle, MAS, Homebrew, Cask API)
+        #[arg(long)]
+        check_updates: bool,
+        /// Output matching components as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Show deterministic diff between two snapshots
     Diff {
@@ -105,6 +191,97 @@ fn load_snapshot(path: &PathBuf) -> Result<Snapshot> {
         .with_context(|| format!("failed to parse snapshot JSON: {}", path.display()))
 }
 
+fn sanitize_cell(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\r' | '\n' | '\t' => out.push(' '),
+            ch if ch.is_control() => {}
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+fn pad_right(s: &str, width: usize) -> String {
+    let pad = width.saturating_sub(s.chars().count());
+    if pad == 0 {
+        s.to_string()
+    } else {
+        format!("{s}{}", " ".repeat(pad))
+    }
+}
+
+fn render_aligned_table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    debug_assert!(!headers.is_empty());
+    let col_count = headers.len();
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+
+    for row in rows {
+        for (i, cell) in row.iter().enumerate().take(col_count.saturating_sub(1)) {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+
+    let format_row = |cells: &[&str]| -> String {
+        let mut out = String::new();
+        for (i, cell) in cells.iter().enumerate() {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            if i + 1 < col_count {
+                out.push_str(&pad_right(cell, widths[i]));
+            } else {
+                out.push_str(cell);
+            }
+        }
+        out
+    };
+
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format_row(headers));
+    for row in rows {
+        let refs: Vec<&str> = row.iter().map(String::as_str).collect();
+        lines.push(format_row(&refs));
+    }
+    lines.join("\n")
+}
+
+fn render_components_table(components: &[&Component]) -> String {
+    let rows: Vec<Vec<String>> = components
+        .iter()
+        .map(|c| {
+            vec![
+                sanitize_cell(&c.name),
+                sanitize_cell(c.version.as_deref().unwrap_or("-")),
+                format!("{:?}", c.source),
+                sanitize_cell(c.source_path.as_deref().unwrap_or("-")),
+            ]
+        })
+        .collect();
+    render_aligned_table(&["NAME", "VERSION", "SOURCE", "PATH"], &rows)
+}
+
+fn render_updates_table(results: &[UpdateCheckResult]) -> String {
+    let rows: Vec<Vec<String>> = results
+        .iter()
+        .map(|r| {
+            vec![
+                sanitize_cell(&r.component.name),
+                sanitize_cell(r.component.version.as_deref().unwrap_or("-")),
+                sanitize_cell(r.latest_version.as_deref().unwrap_or("-")),
+                r.status.as_display_str().to_string(),
+                format!("{:?}", r.component.source),
+                sanitize_cell(r.component.source_path.as_deref().unwrap_or("-")),
+            ]
+        })
+        .collect();
+    render_aligned_table(
+        &["NAME", "VERSION", "LATEST", "STATUS", "SOURCE", "PATH"],
+        &rows,
+    )
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Commands::Scan {
@@ -136,6 +313,62 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 snapshot.findings.len()
             );
             println!("Wrote {} and {}", json_path.display(), md_path.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::List {
+            snapshot,
+            kind,
+            source,
+            filter,
+            check_updates: should_check_updates,
+            json,
+        } => {
+            let snap = match snapshot {
+                Some(path) => load_snapshot(&path)?,
+                None => {
+                    let config = Config::load_or_default()?;
+                    let live = run_component_scan(&config)?;
+                    for warning in &live.warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                    live
+                }
+            };
+
+            let matched = filter_components(
+                &snap.components,
+                &ComponentFilter {
+                    kind: kind.map(Into::into),
+                    source: source.map(Into::into),
+                    query: filter,
+                },
+            );
+
+            if should_check_updates {
+                if matched.is_empty() {
+                    if json {
+                        println!("[]");
+                    } else {
+                        println!("No matching components.");
+                    }
+                } else {
+                    let report = check_updates(&matched);
+                    for warning in &report.warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&report.results)?);
+                    } else {
+                        println!("{}", render_updates_table(&report.results));
+                    }
+                }
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&matched)?);
+            } else if matched.is_empty() {
+                println!("No matching components.");
+            } else {
+                println!("{}", render_components_table(&matched));
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Diff { old, new, json } => {
@@ -257,6 +490,111 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("error: {err:#}");
             ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn render_table_sanitizes_newlines_aligns_unicode_and_trims_trailing_spaces() {
+        let a = Component {
+            name: "Café\n\x1bApp".into(),
+            kind: ComponentKind::OsApp,
+            source: InstallSource::Manual,
+            version: Some("1.0.0".into()),
+            bundle_id: None,
+            source_path: Some("/Applications/Cafe.app".into()),
+            has_auto_updater: Some(false),
+            metadata: BTreeMap::new(),
+        };
+        let b = Component {
+            name: "stray-bin".into(),
+            kind: ComponentKind::StrayBinary,
+            source: InstallSource::UnmanagedBinary,
+            version: None,
+            bundle_id: None,
+            source_path: None,
+            has_auto_updater: None,
+            metadata: BTreeMap::new(),
+        };
+
+        let table = render_components_table(&[&a, &b]);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("NAME"));
+        assert!(lines[1].contains("Café App"));
+        assert!(lines[1].contains("1.0.0"));
+        assert!(lines[2].contains("stray-bin"));
+        assert!(lines[2].ends_with("  -"));
+
+        // Verify column alignment by character index (not UTF-8 bytes)
+        let ver_col_0 = lines[0].chars().position(|c| c == 'V').unwrap();
+        let ver_col_1 = lines[1].chars().position(|c| c == '1').unwrap();
+        assert_eq!(ver_col_0, ver_col_1);
+
+        // No trailing whitespace on any line
+        for line in &lines {
+            assert_eq!(*line, line.trim_end());
+        }
+    }
+
+    #[test]
+    fn render_updates_table_includes_latest_and_status_without_trailing_spaces() {
+        use ringobom_core::updates::UpdateStatus;
+
+        let results = vec![
+            UpdateCheckResult {
+                component: Component {
+                    name: "lghub".into(),
+                    kind: ComponentKind::OsApp,
+                    source: InstallSource::Manual,
+                    version: Some("2026.8.1050085".into()),
+                    bundle_id: Some("com.logi.ghub".into()),
+                    source_path: Some("/Applications/lghub.app".into()),
+                    has_auto_updater: Some(false),
+                    metadata: BTreeMap::new(),
+                },
+                latest_version: Some("2026.8.1032159".into()),
+                status: UpdateStatus::Ahead,
+                source_checked: Some("brew_cask_api".into()),
+                matched_id: Some("logitech-g-hub".into()),
+                note: None,
+            },
+            UpdateCheckResult {
+                component: Component {
+                    name: "UnknownApp".into(),
+                    kind: ComponentKind::OsApp,
+                    source: InstallSource::Manual,
+                    version: Some("1.0.0".into()),
+                    bundle_id: None,
+                    source_path: None,
+                    has_auto_updater: Some(false),
+                    metadata: BTreeMap::new(),
+                },
+                latest_version: None,
+                status: UpdateStatus::Unknown,
+                source_checked: None,
+                matched_id: None,
+                note: None,
+            },
+        ];
+
+        let table = render_updates_table(&results);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("LATEST"));
+        assert!(lines[0].contains("STATUS"));
+        assert!(lines[1].contains("2026.8.1032159"));
+        assert!(lines[1].contains("ahead"));
+        assert!(lines[2].contains("unknown"));
+        assert!(lines[2].ends_with("  -"));
+        for line in &lines {
+            assert_eq!(*line, line.trim_end());
         }
     }
 }

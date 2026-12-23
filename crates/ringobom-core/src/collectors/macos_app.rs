@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::collectors::{Collector, CollectorContext};
 use crate::config::Config;
 use crate::model::{Component, ComponentKind, InstallSource, Snapshot};
-use crate::redact::normalize_home_path;
+use crate::redact::{normalize_home_path, redact_arg_or_url};
 
 pub struct MacOsAppCollector;
 
@@ -40,6 +40,14 @@ impl MacOsAppCollector {
     }
 }
 
+fn non_empty_plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
+    dict.get(key)
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 fn parse_app_bundle(app_path: &Path, home_dir: &Path) -> Option<Component> {
     let info_plist = app_path.join("Contents").join("Info.plist");
     let plist_val = plist::Value::from_file(&info_plist).ok()?;
@@ -51,23 +59,14 @@ fn parse_app_bundle(app_path: &Path, home_dir: &Path) -> Option<Component> {
         .unwrap_or("Unknown")
         .to_string();
 
-    let name = dict
-        .get("CFBundleDisplayName")
-        .and_then(|v| v.as_string())
-        .or_else(|| dict.get("CFBundleName").and_then(|v| v.as_string()))
-        .map(ToString::to_string)
+    let name = non_empty_plist_string(dict, "CFBundleDisplayName")
+        .or_else(|| non_empty_plist_string(dict, "CFBundleName"))
         .unwrap_or(fallback_name);
 
-    let version = dict
-        .get("CFBundleShortVersionString")
-        .and_then(|v| v.as_string())
-        .or_else(|| dict.get("CFBundleVersion").and_then(|v| v.as_string()))
-        .map(ToString::to_string);
+    let version = non_empty_plist_string(dict, "CFBundleShortVersionString")
+        .or_else(|| non_empty_plist_string(dict, "CFBundleVersion"));
 
-    let bundle_id = dict
-        .get("CFBundleIdentifier")
-        .and_then(|v| v.as_string())
-        .map(ToString::to_string);
+    let bundle_id = non_empty_plist_string(dict, "CFBundleIdentifier");
 
     let is_mas = app_path
         .join("Contents")
@@ -86,6 +85,17 @@ fn parse_app_bundle(app_path: &Path, home_dir: &Path) -> Option<Component> {
     let mut metadata = BTreeMap::new();
     if has_sparkle {
         metadata.insert("updater".to_string(), "sparkle".to_string());
+        if let Some(raw_feed) = dict.get("SUFeedURL").and_then(|v| v.as_string()) {
+            let trimmed = raw_feed.trim();
+            if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+                && !trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                let (sanitized, detected) = redact_arg_or_url(trimmed, home_dir);
+                if detected.is_empty() && !sanitized.contains("<REDACTED>") {
+                    metadata.insert("sparkle_feed_url".to_string(), sanitized);
+                }
+            }
+        }
     }
 
     let normalized_path = normalize_home_path(&app_path.to_string_lossy(), home_dir);
@@ -175,6 +185,75 @@ mod tests {
         assert_eq!(apps[0].name, "BarApp");
         assert_eq!(apps[0].source, InstallSource::Manual);
         assert_eq!(apps[0].has_auto_updater, Some(false));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn captures_sanitized_sparkle_feed_url_and_skips_credentials_or_non_http() {
+        let tmp = unique_temp_dir("ringobom_test_sparkle");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let good = tmp.join("Good.app").join("Contents");
+        let cred = tmp.join("Cred.app").join("Contents");
+        let bad = tmp.join("Bad.app").join("Contents");
+        fs::create_dir_all(&good).unwrap();
+        fs::create_dir_all(&cred).unwrap();
+        fs::create_dir_all(&bad).unwrap();
+
+        let make_plist = |name: &str, url: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>{name}</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>SUFeedURL</key><string>{url}</string>
+</dict></plist>"#
+            )
+        };
+        fs::write(
+            good.join("Info.plist"),
+            make_plist("Good", "https://example.com/appcast.xml"),
+        )
+        .unwrap();
+        fs::write(
+            cred.join("Info.plist"),
+            make_plist("Cred", "https://user:pass@example.com/appcast.xml"),
+        )
+        .unwrap();
+        fs::write(
+            bad.join("Info.plist"),
+            make_plist("Bad", "file:///etc/passwd"),
+        )
+        .unwrap();
+
+        let apps = MacOsAppCollector::collect_from_dir(
+            &tmp,
+            &PathBuf::from("/tmp/ringobom_test_home"),
+            &HashSet::new(),
+        );
+        let good_app = apps.iter().find(|a| a.name == "Good").unwrap();
+        assert_eq!(
+            good_app
+                .metadata
+                .get("sparkle_feed_url")
+                .map(String::as_str),
+            Some("https://example.com/appcast.xml")
+        );
+        assert_eq!(
+            good_app.metadata.get("updater").map(String::as_str),
+            Some("sparkle")
+        );
+
+        let cred_app = apps.iter().find(|a| a.name == "Cred").unwrap();
+        assert_eq!(
+            cred_app.metadata.get("updater").map(String::as_str),
+            Some("sparkle")
+        );
+        assert!(!cred_app.metadata.contains_key("sparkle_feed_url"));
+
+        let bad_app = apps.iter().find(|a| a.name == "Bad").unwrap();
+        assert!(!bad_app.metadata.contains_key("sparkle_feed_url"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
