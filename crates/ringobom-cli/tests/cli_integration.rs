@@ -217,6 +217,8 @@ fn cli_completions_generates_zsh_and_bash_scripts() {
     assert!(zsh_stdout.contains("#compdef ringobom"));
     assert!(zsh_stdout.contains("--min-severity"));
     assert!(zsh_stdout.contains("list"));
+    assert!(zsh_stdout.contains("serve"));
+    assert!(zsh_stdout.contains("--no-live-scan"));
     assert!(zsh_stdout.contains("--check-updates"));
 
     let bash_out = Command::new(bin_path())
@@ -513,4 +515,23 @@ fn cli_list_check_updates_handles_empty_and_apple_system_app_offline() {
     assert_eq!(arr[0]["note"], "Apple system app");
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_serve_help_and_missing_snapshot_error() {
+    let help_out = Command::new(bin_path())
+        .args(["serve", "--help"])
+        .output()
+        .unwrap();
+    assert!(help_out.status.success());
+    let stdout = String::from_utf8_lossy(&help_out.stdout);
+    assert!(stdout.contains("--port"));
+    assert!(stdout.contains("--open"));
+    assert!(stdout.contains("--no-live-scan"));
+
+    let missing = Command::new(bin_path())
+        .args(["serve", "/nonexistent/ringobom_missing_snapshot.json"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
 }

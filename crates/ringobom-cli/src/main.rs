@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
+use ringobom_core::audit::{AuditFilter, filter_findings};
 use ringobom_core::config::Config;
 use ringobom_core::diff::{diff_snapshots, render_diff_text};
 use ringobom_core::export::cyclonedx::to_cyclonedx_json;
@@ -15,6 +16,8 @@ use ringobom_core::model::{Component, ComponentKind, InstallSource, Severity, Sn
 use ringobom_core::query::{ComponentFilter, filter_components};
 use ringobom_core::updates::{UpdateCheckResult, check_updates};
 use ringobom_core::{run_component_scan, run_scan};
+use ringobom_web::serve_loopback;
+use ringobom_web::state::{AppState, SnapshotOrigin};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum SeverityArg {
@@ -177,6 +180,20 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = ExportFormat::CycloneDx)]
         format: ExportFormat,
     },
+    /// Launch the local loopback-only Web UI (127.0.0.1)
+    Serve {
+        /// Optional path to a snapshot.json file (if omitted, runs an in-memory offline live scan)
+        snapshot: Option<PathBuf>,
+        /// Loopback TCP port to listen on (0 assigns an ephemeral port)
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        /// Open the local Web UI URL in the default browser after binding
+        #[arg(long)]
+        open: bool,
+        /// Disable live workstation scanning from the Web UI (start empty if no snapshot is provided)
+        #[arg(long)]
+        no_live_scan: bool,
+    },
     /// Generate shell completion script (bash, zsh, fish, elvish, powershell)
     Completions {
         #[arg(value_enum)]
@@ -280,6 +297,24 @@ fn render_updates_table(results: &[UpdateCheckResult]) -> String {
         &["NAME", "VERSION", "LATEST", "STATUS", "SOURCE", "PATH"],
         &rows,
     )
+}
+
+fn open_url_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", vec![url]);
+    #[cfg(target_os = "linux")]
+    let cmd = ("xdg-open", vec![url]);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let cmd = ("", Vec::<&str>::new());
+
+    if cmd.0.is_empty() {
+        eprintln!("warning: --open is not supported on this OS; open {url} manually");
+        return;
+    }
+
+    if let Err(err) = std::process::Command::new(cmd.0).args(cmd.1).spawn() {
+        eprintln!("warning: failed to open browser ({err}); open {url} manually");
+    }
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
@@ -396,70 +431,58 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
             };
 
-            let category_filter = category.as_deref().map(str::to_ascii_lowercase);
-            let scoped_findings: Vec<_> = snap
-                .findings
-                .iter()
-                .filter(|f| {
-                    category_filter
-                        .as_deref()
-                        .is_none_or(|cat| f.category.eq_ignore_ascii_case(cat))
-                })
-                .collect();
-
-            let count_sev =
-                |s: Severity| scoped_findings.iter().filter(|f| f.severity == s).count();
-            println!(
-                "Audit summary: {} critical, {} high, {} medium, {} low, {} info",
-                count_sev(Severity::Critical),
-                count_sev(Severity::High),
-                count_sev(Severity::Medium),
-                count_sev(Severity::Low),
-                count_sev(Severity::Info),
-            );
-
             let display_min: Severity = min_severity
                 .or(fail_on)
                 .map(Into::into)
                 .unwrap_or(Severity::Medium);
 
-            let visible: Vec<_> = scoped_findings
-                .iter()
-                .copied()
-                .filter(|f| f.severity.meets_threshold(display_min))
-                .collect();
+            let audit_res = filter_findings(
+                &snap,
+                &AuditFilter {
+                    severity: None,
+                    min_severity: Some(display_min),
+                    category,
+                    rule_id: None,
+                },
+            );
 
-            if visible.is_empty() {
-                let hidden = scoped_findings.len();
-                if hidden > 0 {
+            println!(
+                "Audit summary: {} critical, {} high, {} medium, {} low, {} info",
+                audit_res.summary.critical,
+                audit_res.summary.high,
+                audit_res.summary.medium,
+                audit_res.summary.low,
+                audit_res.summary.info,
+            );
+
+            if audit_res.findings.is_empty() {
+                if audit_res.hidden_count > 0 {
                     println!(
-                        "No findings at or above {:?} ({hidden} lower-severity findings hidden; pass --min-severity info to show all).",
-                        display_min
+                        "No findings at or above {:?} ({} lower-severity findings hidden; pass --min-severity info to show all).",
+                        display_min, audit_res.hidden_count
                     );
                 } else {
                     println!("No audit findings.");
                 }
             } else {
-                for f in &visible {
+                for m in &audit_res.findings {
+                    let f = m.finding;
                     println!(
                         "[{:?}] {} ({}) — {}",
                         f.severity, f.rule_id, f.target, f.message
                     );
                 }
-                let hidden = scoped_findings.len().saturating_sub(visible.len());
-                if hidden > 0 {
+                if audit_res.hidden_count > 0 {
                     println!(
-                        "({hidden} lower-severity findings hidden; pass --min-severity info to show all.)"
+                        "({} lower-severity findings hidden; pass --min-severity info to show all.)",
+                        audit_res.hidden_count
                     );
                 }
             }
 
             if let Some(threshold_arg) = fail_on {
                 let threshold: Severity = threshold_arg.into();
-                if scoped_findings
-                    .iter()
-                    .any(|f| f.severity.meets_threshold(threshold))
-                {
+                if audit_res.summary.has_at_or_above(threshold) {
                     return Ok(ExitCode::from(1));
                 }
             }
@@ -473,6 +496,50 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ExportFormat::Json => to_json_pretty(&snap)?,
             };
             println!("{rendered}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Serve {
+            snapshot,
+            port,
+            open,
+            no_live_scan,
+        } => {
+            let config = Config::load_or_default()?;
+            let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+            let mut app_state = AppState::new(config.clone(), home_dir, !no_live_scan)?;
+
+            if let Some(path) = snapshot {
+                let snap = load_snapshot(&path)?;
+                let label = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("snapshot.json")
+                    .to_string();
+                app_state = app_state.with_initial_snapshot(label, SnapshotOrigin::File, snap);
+            } else if !no_live_scan {
+                let mut offline_cfg = config;
+                offline_cfg.with_cve = false;
+                let live = run_scan(&offline_cfg)?;
+                for warning in &live.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                let label = format!("Live Scan ({})", live.generated_at.format("%H:%M:%S UTC"));
+                app_state = app_state.with_initial_snapshot(label, SnapshotOrigin::LiveScan, live);
+            }
+
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("failed to initialize async runtime for ringobom serve")?;
+
+            rt.block_on(serve_loopback(app_state, port, move |addr| {
+                let url = format!("http://{addr}/");
+                println!("{url}");
+                if open {
+                    open_url_in_browser(&url);
+                }
+            }))?;
+
             Ok(ExitCode::SUCCESS)
         }
         Commands::Completions { shell } => {

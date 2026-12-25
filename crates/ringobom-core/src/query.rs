@@ -1,4 +1,60 @@
+use std::cmp::Ordering;
+use std::str::FromStr;
+
+use anyhow::bail;
+
 use crate::model::{Component, ComponentKind, InstallSource};
+use crate::updates::compare_version_order;
+
+/// Sort field for querying collected components.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ComponentSortBy {
+    #[default]
+    Default,
+    Name,
+    Kind,
+    Source,
+    Version,
+}
+
+impl FromStr for ComponentSortBy {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "default" => Ok(Self::Default),
+            "name" => Ok(Self::Name),
+            "kind" => Ok(Self::Kind),
+            "source" => Ok(Self::Source),
+            "version" => Ok(Self::Version),
+            other => {
+                bail!(
+                    "invalid sort field '{other}' (expected default, name, kind, source, or version)"
+                )
+            }
+        }
+    }
+}
+
+/// Sort direction for component queries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    #[default]
+    Asc,
+    Desc,
+}
+
+impl FromStr for SortOrder {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "asc" => Ok(Self::Asc),
+            "desc" => Ok(Self::Desc),
+            other => bail!("invalid sort order '{other}' (expected asc or desc)"),
+        }
+    }
+}
 
 /// Filter criteria for querying collected components.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,6 +106,96 @@ pub fn filter_components<'a>(
             true
         })
         .collect()
+}
+
+fn component_tie_breaker(a: &Component, b: &Component) -> Ordering {
+    (
+        a.name.to_lowercase(),
+        a.name.as_str(),
+        a.kind.as_slug(),
+        a.source.as_slug(),
+        a.source_path.as_deref().unwrap_or(""),
+        a.version.as_deref().unwrap_or(""),
+    )
+        .cmp(&(
+            b.name.to_lowercase(),
+            b.name.as_str(),
+            b.kind.as_slug(),
+            b.source.as_slug(),
+            b.source_path.as_deref().unwrap_or(""),
+            b.version.as_deref().unwrap_or(""),
+        ))
+}
+
+/// Filters and deterministically sorts components according to `sort_by` and `order`.
+pub fn query_components<'a>(
+    components: &'a [Component],
+    filter: &ComponentFilter,
+    sort_by: ComponentSortBy,
+    order: SortOrder,
+) -> Vec<&'a Component> {
+    let mut matched = filter_components(components, filter);
+    match sort_by {
+        ComponentSortBy::Default => {
+            if order == SortOrder::Desc {
+                matched.reverse();
+            }
+        }
+        ComponentSortBy::Name => {
+            matched.sort_by(|a, b| {
+                let primary = (a.name.to_lowercase(), a.name.as_str())
+                    .cmp(&(b.name.to_lowercase(), b.name.as_str()));
+                let ordered = if order == SortOrder::Desc {
+                    primary.reverse()
+                } else {
+                    primary
+                };
+                ordered.then_with(|| component_tie_breaker(a, b))
+            });
+        }
+        ComponentSortBy::Kind => {
+            matched.sort_by(|a, b| {
+                let primary = a.kind.as_slug().cmp(b.kind.as_slug());
+                let ordered = if order == SortOrder::Desc {
+                    primary.reverse()
+                } else {
+                    primary
+                };
+                ordered.then_with(|| component_tie_breaker(a, b))
+            });
+        }
+        ComponentSortBy::Source => {
+            matched.sort_by(|a, b| {
+                let primary = a.source.as_slug().cmp(b.source.as_slug());
+                let ordered = if order == SortOrder::Desc {
+                    primary.reverse()
+                } else {
+                    primary
+                };
+                ordered.then_with(|| component_tie_breaker(a, b))
+            });
+        }
+        ComponentSortBy::Version => {
+            matched.sort_by(|a, b| {
+                let primary = match (a.version.as_deref(), b.version.as_deref()) {
+                    (Some(va), Some(vb)) => {
+                        let cmp = compare_version_order(va, vb);
+                        if order == SortOrder::Desc {
+                            cmp.reverse()
+                        } else {
+                            cmp
+                        }
+                    }
+                    // Missing versions always sort deterministically at the end.
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                };
+                primary.then_with(|| component_tie_breaker(a, b))
+            });
+        }
+    }
+    matched
 }
 
 #[cfg(test)]
@@ -220,5 +366,59 @@ mod tests {
             },
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn sorts_components_semantically_by_version_with_none_last() {
+        let comps = vec![
+            Component {
+                name: "a".into(),
+                kind: ComponentKind::BrewFormula,
+                source: InstallSource::BrewFormula,
+                version: Some("1.10.0".into()),
+                bundle_id: None,
+                source_path: None,
+                has_auto_updater: None,
+                metadata: BTreeMap::new(),
+            },
+            Component {
+                name: "b".into(),
+                kind: ComponentKind::BrewFormula,
+                source: InstallSource::BrewFormula,
+                version: None,
+                bundle_id: None,
+                source_path: None,
+                has_auto_updater: None,
+                metadata: BTreeMap::new(),
+            },
+            Component {
+                name: "c".into(),
+                kind: ComponentKind::BrewFormula,
+                source: InstallSource::BrewFormula,
+                version: Some("1.2.0".into()),
+                bundle_id: None,
+                source_path: None,
+                has_auto_updater: None,
+                metadata: BTreeMap::new(),
+            },
+        ];
+
+        let asc = query_components(
+            &comps,
+            &ComponentFilter::default(),
+            ComponentSortBy::Version,
+            SortOrder::Asc,
+        );
+        let asc_names: Vec<_> = asc.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(asc_names, vec!["c", "a", "b"]);
+
+        let desc = query_components(
+            &comps,
+            &ComponentFilter::default(),
+            ComponentSortBy::Version,
+            SortOrder::Desc,
+        );
+        let desc_names: Vec<_> = desc.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(desc_names, vec!["a", "c", "b"]);
     }
 }
