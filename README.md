@@ -64,6 +64,11 @@ ringobom audit ./inventory/snapshot.json --category vulnerability
 
 # 8. Export to CycloneDX 1.6 JSON (components[] + MCP services[])
 ringobom export ./inventory/snapshot.json --format cyclonedx > sbom.cdx.json
+
+# 9. Launch the local loopback-only Web UI (127.0.0.1, zero CDN, offline by default)
+ringobom serve ./inventory/snapshot.json --port 7878 --open
+# Or run an in-memory offline live scan and browse immediately (writes no files)
+ringobom serve
 ```
 
 ### Shell Completions (bash / zsh)
@@ -114,7 +119,8 @@ For programmatic extensions in Rust, `ringobom-core` exposes the `EditorExtensio
 
 ## Architecture & Spec-Driven Development
 
-- `crates/ringobom-core`: Pure library crate (reusable from a future local Web UI or Tauri v2 app)
+- `crates/ringobom-core`: Pure library crate (reusable from the local Web UI or a future Tauri v2 app)
+- `crates/ringobom-web`: Local loopback-only `axum` Web UI and JSON API with embedded zero-CDN assets
 - `crates/ringobom-cli`: Thin CLI wrapper built with `clap`
 - `openspec/`: Spec-driven development (SDD) specifications managed with OpenSpec 2.x
 

@@ -232,6 +232,33 @@ impl ComponentKind {
             Self::StrayBinary => 4,
         }
     }
+
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::OsApp => "os_app",
+            Self::BrewFormula => "brew_formula",
+            Self::BrewCask => "brew_cask",
+            Self::GlobalCli => "global_cli",
+            Self::StrayBinary => "stray_binary",
+        }
+    }
+}
+
+impl FromStr for ComponentKind {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "app" | "os_app" | "os-app" => Ok(Self::OsApp),
+            "cask" | "brew_cask" | "brew-cask" => Ok(Self::BrewCask),
+            "formula" | "brew_formula" | "brew-formula" => Ok(Self::BrewFormula),
+            "cli" | "global_cli" | "global-cli" => Ok(Self::GlobalCli),
+            "stray" | "stray_binary" | "stray-binary" => Ok(Self::StrayBinary),
+            other => bail!(
+                "invalid component kind '{other}' (expected app, cask, formula, cli, or stray)"
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -262,6 +289,39 @@ impl InstallSource {
             Self::Unknown => 8,
         }
     }
+
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::BrewFormula => "brew_formula",
+            Self::BrewCask => "brew_cask",
+            Self::MacAppStore => "mac_app_store",
+            Self::Manual => "manual",
+            Self::UvTool => "uv_tool",
+            Self::NpmGlobal => "npm_global",
+            Self::Cargo => "cargo",
+            Self::UnmanagedBinary => "unmanaged_binary",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl FromStr for InstallSource {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "mas" | "mac_app_store" | "mac-app-store" => Ok(Self::MacAppStore),
+            "brew_cask" | "brew-cask" => Ok(Self::BrewCask),
+            "brew_formula" | "brew-formula" => Ok(Self::BrewFormula),
+            "uv_tool" | "uv-tool" => Ok(Self::UvTool),
+            "npm_global" | "npm-global" => Ok(Self::NpmGlobal),
+            "cargo" => Ok(Self::Cargo),
+            "unmanaged_binary" | "unmanaged-binary" => Ok(Self::UnmanagedBinary),
+            "unknown" => Ok(Self::Unknown),
+            other => bail!("invalid install source '{other}'"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -279,6 +339,19 @@ pub struct Component {
     pub has_auto_updater: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+}
+
+impl Component {
+    /// Returns a deterministic canonical identifier for cross-referencing across search, audit, and graph views.
+    pub fn entity_id(&self) -> String {
+        format!(
+            "component:{}:{}:{}:{}",
+            self.kind.as_slug(),
+            self.source.as_slug(),
+            self.name,
+            self.source_path.as_deref().unwrap_or("")
+        )
+    }
 }
 
 #[derive(
@@ -300,6 +373,14 @@ impl LaunchdScope {
             Self::GlobalDaemon => 2,
         }
     }
+
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::UserAgent => "user_agent",
+            Self::GlobalAgent => "global_agent",
+            Self::GlobalDaemon => "global_daemon",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -314,6 +395,17 @@ pub struct LaunchAgent {
     pub disabled: bool,
 }
 
+impl LaunchAgent {
+    pub fn entity_id(&self) -> String {
+        format!(
+            "launchd:{}:{}:{}",
+            self.scope.as_slug(),
+            self.label,
+            self.plist_path
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PkgReceipt {
     pub package_id: String,
@@ -323,6 +415,12 @@ pub struct PkgReceipt {
     pub install_time: Option<i64>,
 }
 
+impl PkgReceipt {
+    pub fn entity_id(&self) -> String {
+        format!("pkg:{}", self.package_id)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EditorExtension {
     pub editor: String,
@@ -330,6 +428,12 @@ pub struct EditorExtension {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub path: String,
+}
+
+impl EditorExtension {
+    pub fn entity_id(&self) -> String {
+        format!("ext:{}:{}:{}", self.editor, self.id, self.path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -351,6 +455,12 @@ pub struct ProjectSummary {
     pub dependency_count: Option<usize>,
 }
 
+impl ProjectSummary {
+    pub fn entity_id(&self) -> String {
+        format!("project:{}", self.path)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -363,6 +473,13 @@ impl Scope {
         match self {
             Self::Global => 0,
             Self::Project => 1,
+        }
+    }
+
+    pub fn as_slug(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
         }
     }
 }
@@ -391,6 +508,18 @@ pub struct McpServer {
     pub disabled: bool,
 }
 
+impl McpServer {
+    pub fn entity_id(&self) -> String {
+        format!(
+            "mcp:{}:{}:{}:{}",
+            self.scope.as_slug(),
+            self.client,
+            self.name,
+            self.config_path
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentSkill {
     pub name: String,
@@ -398,6 +527,12 @@ pub struct AgentSkill {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+
+impl AgentSkill {
+    pub fn entity_id(&self) -> String {
+        format!("skill:{}:{}:{}", self.scope.as_slug(), self.name, self.path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -408,12 +543,29 @@ pub struct HookFile {
     pub project: Option<String>,
 }
 
+impl HookFile {
+    pub fn entity_id(&self) -> String {
+        format!("hook:{}:{}", self.scope.as_slug(), self.path)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstructionFile {
     pub scope: Scope,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+
+impl InstructionFile {
+    pub fn entity_id(&self) -> String {
+        format!("instr:{}:{}", self.scope.as_slug(), self.path)
+    }
+}
+
+/// Returns the canonical identifier for an `AuditFinding` at `index` in a normalized snapshot.
+pub fn finding_entity_id(index: usize) -> String {
+    format!("finding:{index}")
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]

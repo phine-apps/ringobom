@@ -1,7 +1,212 @@
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::Config;
-use crate::model::{AuditFinding, InstallSource, Scope, Severity, Snapshot};
+use crate::model::{AuditFinding, InstallSource, Scope, Severity, Snapshot, finding_entity_id};
+
+/// Filter criteria for querying `AuditFinding` entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditFilter {
+    /// Exact severity match (when set, returns only findings with this severity).
+    pub severity: Option<Severity>,
+    /// Minimum severity threshold (when set, returns findings at or above this severity).
+    pub min_severity: Option<Severity>,
+    pub category: Option<String>,
+    pub rule_id: Option<String>,
+}
+
+/// Severity counts across a category/rule-scoped set of audit findings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditSummary {
+    pub critical: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub low: usize,
+    pub info: usize,
+    pub total: usize,
+}
+
+impl AuditSummary {
+    pub fn from_findings<'a>(findings: impl IntoIterator<Item = &'a AuditFinding>) -> Self {
+        let mut summary = Self::default();
+        for f in findings {
+            match f.severity {
+                Severity::Critical => summary.critical += 1,
+                Severity::High => summary.high += 1,
+                Severity::Medium => summary.medium += 1,
+                Severity::Low => summary.low += 1,
+                Severity::Info => summary.info += 1,
+            }
+            summary.total += 1;
+        }
+        summary
+    }
+
+    pub fn has_at_or_above(&self, threshold: Severity) -> bool {
+        match threshold {
+            Severity::Critical => self.critical > 0,
+            Severity::High => self.critical > 0 || self.high > 0,
+            Severity::Medium => self.critical > 0 || self.high > 0 || self.medium > 0,
+            Severity::Low => self.critical > 0 || self.high > 0 || self.medium > 0 || self.low > 0,
+            Severity::Info => self.total > 0,
+        }
+    }
+}
+
+/// Enriched audit finding reference paired with its canonical ID and optional resolved target entity ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditFindingMatch<'a> {
+    pub entity_id: String,
+    pub target_entity_id: Option<String>,
+    pub finding: &'a AuditFinding,
+}
+
+/// Result of applying `AuditFilter` to a `Snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditQueryResult<'a> {
+    /// Severity summary over all findings matching `category` and `rule_id` (before `min_severity`).
+    pub summary: AuditSummary,
+    /// Findings meeting `min_severity` (or all scoped findings when `min_severity` is `None`).
+    pub findings: Vec<AuditFindingMatch<'a>>,
+    /// Number of scoped findings hidden by `min_severity`.
+    pub hidden_count: usize,
+}
+
+/// Resolves an `AuditFinding.target` string back to a canonical snapshot `entity_id` when possible.
+pub fn resolve_finding_target_id(snapshot: &Snapshot, finding: &AuditFinding) -> Option<String> {
+    let target = finding.target.trim();
+    if target.is_empty() {
+        return None;
+    }
+
+    // 1. MCP server findings: "mcp:<name> (<config_path>)" or "mcp:<name>"
+    if let Some(rest) = target.strip_prefix("mcp:") {
+        if let Some(server) = snapshot
+            .mcp_servers
+            .iter()
+            .find(|s| target == format!("mcp:{} ({})", s.name, s.config_path))
+        {
+            return Some(server.entity_id());
+        }
+        let matching: Vec<_> = snapshot
+            .mcp_servers
+            .iter()
+            .filter(|s| s.name == rest)
+            .collect();
+        if matching.len() == 1 {
+            return Some(matching[0].entity_id());
+        }
+    }
+
+    // 2. Project vulnerability findings: "<project_name>:<pkg> (<lockfile>)"
+    if (finding.category.eq_ignore_ascii_case("vulnerability")
+        || finding.rule_id.starts_with("cve:"))
+        && let Some((project_name, tail)) = target.split_once(':')
+    {
+        let candidates: Vec<_> = snapshot
+            .projects
+            .iter()
+            .filter(|p| p.name == project_name)
+            .collect();
+        if candidates.len() == 1 {
+            return Some(candidates[0].entity_id());
+        }
+        if candidates.len() > 1
+            && let Some(without_paren) = tail.strip_suffix(')')
+            && let Some((_, lockfile)) = without_paren.rsplit_once(" (")
+        {
+            let by_lock: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|p| {
+                    p.lockfiles.iter().any(|l| l == lockfile) || lockfile.starts_with(&p.path)
+                })
+                .collect();
+            if by_lock.len() == 1 {
+                return Some(by_lock[0].entity_id());
+            }
+        }
+    }
+
+    // 3. Component findings: exact source_path match, then unique name match
+    if let Some(comp) = snapshot
+        .components
+        .iter()
+        .find(|c| c.source_path.as_deref() == Some(target))
+    {
+        return Some(comp.entity_id());
+    }
+    let by_name: Vec<_> = snapshot
+        .components
+        .iter()
+        .filter(|c| c.name == target)
+        .collect();
+    if by_name.len() == 1 {
+        return Some(by_name[0].entity_id());
+    }
+
+    None
+}
+
+/// Filters `snapshot.findings` deterministically, computing category/rule-scoped severity summaries.
+pub fn filter_findings<'a>(snapshot: &'a Snapshot, filter: &AuditFilter) -> AuditQueryResult<'a> {
+    let category_filter = filter
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let rule_filter = filter
+        .rule_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let scoped: Vec<(usize, &'a AuditFinding)> = snapshot
+        .findings
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            if let Some(cat) = category_filter
+                && !f.category.eq_ignore_ascii_case(cat)
+            {
+                return false;
+            }
+            if let Some(rule) = rule_filter
+                && !f.rule_id.eq_ignore_ascii_case(rule)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    let summary = AuditSummary::from_findings(scoped.iter().map(|(_, f)| *f));
+
+    let findings: Vec<AuditFindingMatch<'a>> = scoped
+        .iter()
+        .copied()
+        .filter(|(_, f)| {
+            filter.severity.is_none_or(|sev| f.severity == sev)
+                && filter
+                    .min_severity
+                    .is_none_or(|min| f.severity.meets_threshold(min))
+        })
+        .map(|(idx, f)| AuditFindingMatch {
+            entity_id: finding_entity_id(idx),
+            target_entity_id: resolve_finding_target_id(snapshot, f),
+            finding: f,
+        })
+        .collect();
+
+    let hidden_count = scoped.len().saturating_sub(findings.len());
+
+    AuditQueryResult {
+        summary,
+        findings,
+        hidden_count,
+    }
+}
 
 fn command_exists_without_executing(command: &str, base_dir: &Path, home_dir: &Path) -> bool {
     if command.is_empty() {
@@ -342,5 +547,84 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn filter_findings_scopes_summary_and_resolves_targets() {
+        let mut snap = Snapshot::new(HostInfo::default(), Utc::now());
+        snap.mcp_servers.push(McpServer {
+            name: "demo".into(),
+            client: "claude".into(),
+            scope: Scope::Global,
+            config_path: "~/.claude.json".into(),
+            project: None,
+            transport: "stdio".into(),
+            command: Some("npx".into()),
+            args: vec![],
+            url: None,
+            env_keys: vec![],
+            inline_secret_keys: vec!["KEY".into()],
+            disabled: false,
+        });
+        snap.findings.push(AuditFinding {
+            rule_id: "ai:inline_secret".into(),
+            severity: Severity::High,
+            category: "ai_agent".into(),
+            target: "mcp:demo (~/.claude.json)".into(),
+            message: "secret".into(),
+            remediation: None,
+        });
+        snap.findings.push(AuditFinding {
+            rule_id: "ai:info_note".into(),
+            severity: Severity::Low,
+            category: "ai_agent".into(),
+            target: "mcp:demo (~/.claude.json)".into(),
+            message: "low".into(),
+            remediation: None,
+        });
+        snap.findings.push(AuditFinding {
+            rule_id: "os:manual_app_no_updater".into(),
+            severity: Severity::High,
+            category: "os_app".into(),
+            target: "/Applications/Demo.app".into(),
+            message: "no updater".into(),
+            remediation: None,
+        });
+
+        let res = filter_findings(
+            &snap,
+            &AuditFilter {
+                severity: None,
+                min_severity: Some(Severity::Medium),
+                category: Some("ai_agent".into()),
+                rule_id: None,
+            },
+        );
+        assert_eq!(res.summary.high, 1);
+        assert_eq!(res.summary.low, 1);
+        assert_eq!(res.summary.total, 2);
+        assert_eq!(res.findings.len(), 1);
+        assert_eq!(res.hidden_count, 1);
+        assert!(res.summary.has_at_or_above(Severity::High));
+        assert!(!res.summary.has_at_or_above(Severity::Critical));
+        assert_eq!(
+            res.findings[0].target_entity_id.as_deref(),
+            Some("mcp:global:claude:demo:~/.claude.json")
+        );
+
+        let exact_low = filter_findings(
+            &snap,
+            &AuditFilter {
+                severity: Some(Severity::Low),
+                min_severity: None,
+                category: Some("ai_agent".into()),
+                rule_id: None,
+            },
+        );
+        assert_eq!(exact_low.summary.high, 1);
+        assert_eq!(exact_low.summary.low, 1);
+        assert_eq!(exact_low.findings.len(), 1);
+        assert_eq!(exact_low.findings[0].finding.severity, Severity::Low);
+        assert_eq!(exact_low.hidden_count, 1);
     }
 }

@@ -8,10 +8,12 @@ pub mod collectors;
 pub mod config;
 pub mod diff;
 pub mod export;
+pub mod graph;
 pub mod model;
 pub mod query;
 pub mod redact;
 pub mod scanners;
+pub mod search;
 pub mod updates;
 
 use std::path::PathBuf;

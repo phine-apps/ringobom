@@ -49,7 +49,7 @@ pub struct UpdateCheckResult {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateReport {
     pub results: Vec<UpdateCheckResult>,
     pub warnings: Vec<String>,

@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ringobom-token" content="__RINGOBOM_TOKEN__">
+  <title>ringobom — Workstation BOM Explorer</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark">RB</div>
+        <div>
+          <div class="brand-name">ringobom</div>
+          <div class="brand-sub" id="app-version">Workstation BOM</div>
+        </div>
+      </div>
+
+      <button type="button" id="open-search-btn" class="search-trigger">
+        <span>Global Search</span>
+        <kbd>⌘K</kbd>
+      </button>
+
+      <nav class="nav-list" id="nav-list">
+        <a href="#overview" class="nav-item" data-view="overview">Overview</a>
+        <a href="#components" class="nav-item" data-view="components">Components</a>
+        <a href="#os" class="nav-item" data-view="os">OS &amp; Blind Spots</a>
+        <a href="#projects" class="nav-item" data-view="projects">Projects</a>
+        <a href="#ai" class="nav-item" data-view="ai">AI Agents</a>
+        <a href="#audit" class="nav-item" data-view="audit">Audit</a>
+        <a href="#diff" class="nav-item" data-view="diff">Diff</a>
+        <a href="#export" class="nav-item" data-view="export">Export</a>
+        <a href="#graph" class="nav-item" data-view="graph">Graph</a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="safety-pill">Offline &amp; Read-Only Default</div>
+        <div class="safety-note">127.0.0.1 loopback · Zero CDN</div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="snapshot-bar">
+          <label for="snapshot-select" class="sr-only">Active Snapshot</label>
+          <select id="snapshot-select" class="select-input"></select>
+          <span id="snapshot-meta-line" class="meta-line">Loading...</span>
+        </div>
+        <div class="topbar-actions">
+          <label class="btn btn-secondary file-btn">
+            <span>Upload JSON</span>
+            <input type="file" id="upload-snapshot-input" accept=".json,application/json" hidden>
+          </label>
+          <label class="checkbox-inline" id="cve-toggle-wrap" title="Opt-in CVE scan via trivy or osv-scanner">
+            <input type="checkbox" id="scan-cve-checkbox">
+            <span>+ CVE</span>
+          </label>
+          <button type="button" id="rescan-btn" class="btn btn-primary">Rescan</button>
+        </div>
+      </header>
+
+      <div id="status-banner" class="banner hidden" role="status"></div>
+
+      <main id="view-root" class="view-root"></main>
+    </div>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="detail-drawer" class="detail-drawer hidden" aria-label="Details">
+    <div class="drawer-header">
+      <h2 id="drawer-title" class="drawer-title">Details</h2>
+      <button type="button" id="drawer-close-btn" class="btn btn-ghost">Close</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <div id="search-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Global Search">
+    <div class="modal-card">
+      <div class="modal-search-row">
+        <input type="search" id="global-search-input" class="modal-search-input" placeholder="Search apps, launchd, .pkg, extensions, projects, MCPs, skills, findings...">
+        <button type="button" id="close-search-btn" class="btn btn-ghost">Esc</button>
+      </div>
+      <div id="global-search-results" class="modal-results"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
