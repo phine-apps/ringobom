@@ -129,6 +129,24 @@ enum UploadPayload {
     Raw(Snapshot),
 }
 
+const MAX_SNAPSHOT_LABEL_BYTES: usize = 256;
+
+fn sanitize_snapshot_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_SNAPSHOT_LABEL_BYTES));
+    for ch in raw.trim().chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => continue,
+            c => c,
+        };
+        if out.len() + mapped.len_utf8() > MAX_SNAPSHOT_LABEL_BYTES {
+            break;
+        }
+        out.push(mapped);
+    }
+    out.trim().to_string()
+}
+
 pub async fn upload_snapshot(
     State(state): State<AppState>,
     body: Body,
@@ -164,9 +182,8 @@ pub async fn upload_snapshot(
 
     let label = label_opt
         .as_deref()
-        .map(str::trim)
+        .map(sanitize_snapshot_label)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
         .unwrap_or_else(|| {
             format!(
                 "Uploaded ({})",

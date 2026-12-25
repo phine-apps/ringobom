@@ -94,10 +94,6 @@ impl HitAccumulator {
     }
 
     fn push(&mut self, hit: SearchHit) {
-        if self.total >= MAX_TOTAL_HITS {
-            self.truncated = true;
-            return;
-        }
         let bucket = self.groups.entry(hit.layer).or_default();
         if bucket.len() >= MAX_HITS_PER_LAYER {
             self.truncated = true;
@@ -105,6 +101,58 @@ impl HitAccumulator {
         }
         bucket.push(hit);
         self.total += 1;
+    }
+
+    fn finish(mut self, query: String) -> SearchResponse {
+        if self.total <= MAX_TOTAL_HITS {
+            return SearchResponse {
+                query,
+                total: self.total,
+                truncated: self.truncated,
+                groups: self.groups,
+            };
+        }
+
+        // Fair round-robin allocation across layers so high-volume layers cannot
+        // starve later layers such as SearchLayer::Finding.
+        self.truncated = true;
+        let layers: Vec<SearchLayer> = self.groups.keys().copied().collect();
+        let mut taken: BTreeMap<SearchLayer, usize> = BTreeMap::new();
+        let mut remaining = MAX_TOTAL_HITS;
+        let mut made_progress = true;
+        while remaining > 0 && made_progress {
+            made_progress = false;
+            for &layer in &layers {
+                if remaining == 0 {
+                    break;
+                }
+                let count = taken.entry(layer).or_insert(0);
+                let avail = self.groups.get(&layer).map_or(0, Vec::len);
+                if *count < avail {
+                    *count += 1;
+                    remaining -= 1;
+                    made_progress = true;
+                }
+            }
+        }
+
+        let mut trimmed: BTreeMap<SearchLayer, Vec<SearchHit>> = BTreeMap::new();
+        let mut total = 0;
+        for (layer, mut hits) in self.groups {
+            let keep = taken.get(&layer).copied().unwrap_or(0);
+            if keep > 0 {
+                hits.truncate(keep);
+                total += hits.len();
+                trimmed.insert(layer, hits);
+            }
+        }
+
+        SearchResponse {
+            query,
+            total,
+            truncated: true,
+            groups: trimmed,
+        }
     }
 }
 
@@ -273,6 +321,12 @@ pub fn search_snapshot(
                 Some("project")
             } else if mcp.env_keys.iter().any(|k| contains_ci(k, &needle)) {
                 Some("env_keys")
+            } else if mcp
+                .inline_secret_keys
+                .iter()
+                .any(|k| contains_ci(k, &needle))
+            {
+                Some("inline_secret_keys")
             } else {
                 None
             };
@@ -380,12 +434,7 @@ pub fn search_snapshot(
         }
     }
 
-    SearchResponse {
-        query: trimmed.to_string(),
-        total: acc.total,
-        truncated: acc.truncated,
-        groups: acc.groups,
-    }
+    acc.finish(trimmed.to_string())
 }
 
 #[cfg(test)]

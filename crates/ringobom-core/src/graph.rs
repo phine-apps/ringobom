@@ -418,10 +418,8 @@ pub fn build_workstation_graph(snapshot: &Snapshot, scope: GraphScope) -> Workst
     // LaunchAgents -> Components (launches)
     for la in &snapshot.launch_agents {
         let la_id = la.entity_id();
-        let mut matched_any = false;
         for comp in &snapshot.components {
             if launch_agent_matches_component(la.program.as_deref(), &la.label, comp) {
-                matched_any = true;
                 let comp_id = comp.entity_id();
                 if let Some(node) = comp_nodes.get(&comp_id) {
                     all_nodes
@@ -435,25 +433,23 @@ pub fn build_workstation_graph(snapshot: &Snapshot, scope: GraphScope) -> Workst
                 });
             }
         }
-        if matched_any || scope == GraphScope::Apps {
-            let mut metadata = BTreeMap::new();
-            metadata.insert("scope".into(), la.scope.as_slug().into());
-            metadata.insert("plist_path".into(), la.plist_path.clone());
-            if let Some(ref prog) = la.program {
-                metadata.insert("program".into(), prog.clone());
-            }
-            all_nodes.insert(
-                la_id.clone(),
-                GraphNode {
-                    id: la_id,
-                    kind: GraphNodeKind::LaunchAgent,
-                    label: la.label.clone(),
-                    subtitle: Some(la.scope.as_slug().into()),
-                    severity: None,
-                    metadata,
-                },
-            );
+        let mut metadata = BTreeMap::new();
+        metadata.insert("scope".into(), la.scope.as_slug().into());
+        metadata.insert("plist_path".into(), la.plist_path.clone());
+        if let Some(ref prog) = la.program {
+            metadata.insert("program".into(), prog.clone());
         }
+        all_nodes.insert(
+            la_id.clone(),
+            GraphNode {
+                id: la_id,
+                kind: GraphNodeKind::LaunchAgent,
+                label: la.label.clone(),
+                subtitle: Some(la.scope.as_slug().into()),
+                severity: None,
+                metadata,
+            },
+        );
     }
 
     // Audit Findings -> Target Entity (flags)

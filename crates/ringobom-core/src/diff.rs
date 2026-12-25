@@ -170,12 +170,22 @@ pub fn diff_snapshots(old: &Snapshot, new: &Snapshot) -> DiffReport {
     let old_pkgs: BTreeMap<_, _> = old
         .pkg_receipts
         .iter()
-        .map(|r| (r.package_id.as_str(), r))
+        .map(|r| {
+            (
+                (r.package_id.as_str(), r.version.as_deref().unwrap_or("")),
+                r,
+            )
+        })
         .collect();
     let new_pkgs: BTreeMap<_, _> = new
         .pkg_receipts
         .iter()
-        .map(|r| (r.package_id.as_str(), r))
+        .map(|r| {
+            (
+                (r.package_id.as_str(), r.version.as_deref().unwrap_or("")),
+                r,
+            )
+        })
         .collect();
     for (k, r) in &new_pkgs {
         if !old_pkgs.contains_key(k) {
@@ -191,12 +201,32 @@ pub fn diff_snapshots(old: &Snapshot, new: &Snapshot) -> DiffReport {
     let old_exts: BTreeMap<_, _> = old
         .editor_extensions
         .iter()
-        .map(|e| ((e.editor.as_str(), e.id.as_str()), e))
+        .map(|e| {
+            (
+                (
+                    e.editor.as_str(),
+                    e.id.as_str(),
+                    e.version.as_deref().unwrap_or(""),
+                    e.path.as_str(),
+                ),
+                e,
+            )
+        })
         .collect();
     let new_exts: BTreeMap<_, _> = new
         .editor_extensions
         .iter()
-        .map(|e| ((e.editor.as_str(), e.id.as_str()), e))
+        .map(|e| {
+            (
+                (
+                    e.editor.as_str(),
+                    e.id.as_str(),
+                    e.version.as_deref().unwrap_or(""),
+                    e.path.as_str(),
+                ),
+                e,
+            )
+        })
         .collect();
     for (k, e) in &new_exts {
         if !old_exts.contains_key(k) {
@@ -214,7 +244,12 @@ pub fn diff_snapshots(old: &Snapshot, new: &Snapshot) -> DiffReport {
         .iter()
         .map(|f| {
             (
-                (f.rule_id.as_str(), f.target.as_str(), f.message.as_str()),
+                (
+                    f.severity,
+                    f.rule_id.as_str(),
+                    f.target.as_str(),
+                    f.message.as_str(),
+                ),
                 f,
             )
         })
@@ -224,7 +259,12 @@ pub fn diff_snapshots(old: &Snapshot, new: &Snapshot) -> DiffReport {
         .iter()
         .map(|f| {
             (
-                (f.rule_id.as_str(), f.target.as_str(), f.message.as_str()),
+                (
+                    f.severity,
+                    f.rule_id.as_str(),
+                    f.target.as_str(),
+                    f.message.as_str(),
+                ),
                 f,
             )
         })

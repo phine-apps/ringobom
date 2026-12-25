@@ -51,6 +51,9 @@ export async function renderAudit(root, ctx) {
   const filter = ctx.state.auditFilter;
 
   const categories = Array.from(new Set((snap.findings || []).map((f) => f.category))).sort();
+  if (filter.category && !categories.includes(filter.category)) {
+    filter.category = "";
+  }
 
   root.appendChild(
     el("div", { className: "page-header" }, [

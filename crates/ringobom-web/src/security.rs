@@ -36,34 +36,31 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn parse_loopback_authority(raw: &str, expected_port: Option<u16>) -> bool {
+fn parse_loopback_authority(raw: &str, expected_port: Option<u16>) -> Option<(String, u16)> {
     if raw.is_empty()
         || raw.contains('@')
         || raw.contains('/')
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return false;
+        return None;
     }
 
     let (host, port_str) = if let Some(rest) = raw.strip_prefix('[') {
-        let Some((ipv6, tail)) = rest.split_once(']') else {
-            return false;
-        };
+        let (ipv6, tail) = rest.split_once(']')?;
         if ipv6 != "::1" {
-            return false;
+            return None;
         }
         if tail.is_empty() {
             ("[::1]", None)
-        } else if let Some(p) = tail.strip_prefix(':') {
-            ("[::1]", Some(p))
         } else {
-            return false;
+            let p = tail.strip_prefix(':')?;
+            ("[::1]", Some(p))
         }
     } else if let Some((h, p)) = raw.split_once(':') {
         // Reject multiple colons (non-bracketed IPv6 or malformed port)
         if p.contains(':') {
-            return false;
+            return None;
         }
         (h, Some(p))
     } else {
@@ -72,46 +69,51 @@ fn parse_loopback_authority(raw: &str, expected_port: Option<u16>) -> bool {
 
     let host_lower = host.to_ascii_lowercase();
     if host_lower != "127.0.0.1" && host_lower != "localhost" && host_lower != "[::1]" {
-        return false;
+        return None;
     }
 
     let parsed_port = match port_str {
         Some(p) => {
-            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
-                return false;
+            if p.is_empty() || p.starts_with('0') || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
             }
             match p.parse::<u16>() {
                 Ok(n) if n > 0 => Some(n),
-                _ => return false,
+                _ => return None,
             }
         }
         None => None,
     };
 
     if let Some(exp) = expected_port {
-        match parsed_port {
+        let matches = match parsed_port {
             Some(p) => p == exp,
             None => exp == 80,
+        };
+        if !matches {
+            return None;
         }
-    } else {
-        true
     }
+
+    Some((host_lower, parsed_port.unwrap_or(80)))
 }
 
-/// Validates that exactly one `Host` header exists and points strictly to loopback.
-pub fn validate_host_header(headers: &HeaderMap, expected_port: Option<u16>) -> bool {
+fn parse_validated_host(headers: &HeaderMap, expected_port: Option<u16>) -> Option<(String, u16)> {
     let mut values = headers.get_all(header::HOST).iter();
-    let Some(first) = values.next() else {
-        return false;
-    };
+    let first = values.next()?;
     if values.next().is_some() {
         // Duplicate Host header
-        return false;
+        return None;
     }
     first
         .to_str()
         .ok()
-        .is_some_and(|raw| parse_loopback_authority(raw, expected_port))
+        .and_then(|raw| parse_loopback_authority(raw, expected_port))
+}
+
+/// Validates that exactly one `Host` header exists and points strictly to loopback.
+pub fn validate_host_header(headers: &HeaderMap, expected_port: Option<u16>) -> bool {
+    parse_validated_host(headers, expected_port).is_some()
 }
 
 /// Validates optional `Origin` and `Sec-Fetch-Site` headers against loopback same-origin policy.
@@ -141,8 +143,16 @@ pub fn validate_origin_and_fetch_site(headers: &HeaderMap, expected_port: Option
         let Some(authority) = origin_str.strip_prefix("http://") else {
             return false;
         };
-        if !parse_loopback_authority(authority, expected_port) {
+        let Some(origin_auth) = parse_loopback_authority(authority, expected_port) else {
             return false;
+        };
+        if headers.contains_key(header::HOST) {
+            let Some(host_auth) = parse_validated_host(headers, expected_port) else {
+                return false;
+            };
+            if origin_auth != host_auth {
+                return false;
+            }
         }
     }
 
@@ -200,11 +210,14 @@ pub async fn security_middleware(
     }
 
     if method != Method::GET && method != Method::HEAD {
-        let valid_token = req
-            .headers()
-            .get(CSRF_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|tok| constant_time_eq(tok.as_bytes(), state.csrf_token.as_bytes()));
+        let mut tokens = req.headers().get_all(CSRF_TOKEN_HEADER).iter();
+        let valid_token = match (tokens.next(), tokens.next()) {
+            (Some(first), None) => first
+                .to_str()
+                .ok()
+                .is_some_and(|tok| constant_time_eq(tok.as_bytes(), state.csrf_token.as_bytes())),
+            _ => false,
+        };
 
         if !valid_token {
             let mut resp =

@@ -120,7 +120,13 @@ pub fn resolve_finding_target_id(snapshot: &Snapshot, finding: &AuditFinding) ->
                 .iter()
                 .copied()
                 .filter(|p| {
-                    p.lockfiles.iter().any(|l| l == lockfile) || lockfile.starts_with(&p.path)
+                    let prefix = p.path.trim_end_matches('/');
+                    let under_project = !prefix.is_empty()
+                        && (lockfile == prefix
+                            || lockfile
+                                .strip_prefix(prefix)
+                                .is_some_and(|rest| rest.starts_with('/')));
+                    p.lockfiles.iter().any(|l| l == lockfile) || under_project
                 })
                 .collect();
             if by_lock.len() == 1 {
@@ -303,8 +309,11 @@ pub fn run_static_audit(snapshot: &mut Snapshot, home_dir: &Path) {
         }
 
         let cmd = server.command.as_deref().unwrap_or("");
-        let is_npx_y =
-            cmd.ends_with("npx") && server.args.iter().any(|a| a == "-y" || a == "--yes");
+        let is_npx = Path::new(cmd.trim())
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(|name| name == "npx");
+        let is_npx_y = is_npx && server.args.iter().any(|a| a == "-y" || a == "--yes");
         let has_latest = server.args.iter().any(|a| a.contains("@latest"));
 
         if is_npx_y || has_latest {

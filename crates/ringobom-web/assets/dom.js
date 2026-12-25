@@ -16,8 +16,10 @@ export function el(tag, attrs = {}, children = []) {
       node.className = String(val);
     } else if (key === "text") {
       node.textContent = String(val);
-    } else if (key.startsWith("on") && typeof val === "function") {
-      node.addEventListener(key.slice(2).toLowerCase(), val);
+    } else if (key.startsWith("on")) {
+      if (typeof val === "function") {
+        node.addEventListener(key.slice(2).toLowerCase(), val);
+      }
     } else if (key === "checked" || key === "disabled" || key === "selected") {
       node[key] = Boolean(val);
     } else if (key === "value") {
@@ -42,8 +44,10 @@ export function svgEl(tag, attrs = {}, children = []) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, val] of Object.entries(attrs || {})) {
     if (val === undefined || val === null || val === false) continue;
-    if (key.startsWith("on") && typeof val === "function") {
-      node.addEventListener(key.slice(2).toLowerCase(), val);
+    if (key.startsWith("on")) {
+      if (typeof val === "function") {
+        node.addEventListener(key.slice(2).toLowerCase(), val);
+      }
     } else {
       node.setAttribute(key, String(val));
     }

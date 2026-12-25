@@ -27,8 +27,8 @@ const COL_GAP = 260;
 const ROW_GAP = 74;
 
 function truncateLabel(text, maxLen = 24) {
-  const s = String(text || "");
-  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+  const chars = Array.from(String(text || ""));
+  return chars.length > maxLen ? `${chars.slice(0, maxLen - 1).join("")}…` : chars.join("");
 }
 
 export async function renderGraph(root, ctx) {
