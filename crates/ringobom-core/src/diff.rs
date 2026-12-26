@@ -71,6 +71,34 @@ pub fn diff_snapshots(old: &Snapshot, new: &Snapshot) -> DiffReport {
                     new_version: new_c.version.clone(),
                 });
             }
+            Some(old_c) if new_c.kind == crate::model::ComponentKind::ContainerImage => {
+                let old_id = old_c
+                    .metadata
+                    .get("digest")
+                    .or_else(|| old_c.metadata.get("image_id"));
+                let new_id = new_c
+                    .metadata
+                    .get("digest")
+                    .or_else(|| new_c.metadata.get("image_id"));
+                if old_id != new_id {
+                    let fmt_ver = |ver: Option<&str>, id: Option<&String>| -> Option<String> {
+                        let short_id = id.map(|s| s.chars().take(19).collect::<String>());
+                        match (ver, short_id) {
+                            (Some(v), Some(d)) => Some(format!("{v} ({d})")),
+                            (Some(v), None) => Some(v.to_string()),
+                            (None, Some(d)) => Some(d),
+                            (None, None) => None,
+                        }
+                    };
+                    report.updated_components.push(VersionChange {
+                        name: new_c.name.clone(),
+                        kind: new_c.kind,
+                        source: new_c.source,
+                        old_version: fmt_ver(old_c.version.as_deref(), old_id),
+                        new_version: fmt_ver(new_c.version.as_deref(), new_id),
+                    });
+                }
+            }
             _ => {}
         }
     }

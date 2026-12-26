@@ -277,6 +277,26 @@ fn cli_list_filters_by_kind_source_filter_and_json() {
         has_auto_updater: None,
         metadata: BTreeMap::new(),
     });
+    snap.components.push(Component {
+        name: "postgres".into(),
+        kind: ComponentKind::ContainerImage,
+        source: InstallSource::Docker,
+        version: Some("16-alpine".into()),
+        bundle_id: None,
+        source_path: Some("postgres:16-alpine".into()),
+        has_auto_updater: None,
+        metadata: BTreeMap::new(),
+    });
+    snap.components.push(Component {
+        name: "alpine".into(),
+        kind: ComponentKind::ContainerImage,
+        source: InstallSource::Podman,
+        version: Some("3.20".into()),
+        bundle_id: None,
+        source_path: Some("alpine:3.20".into()),
+        has_auto_updater: None,
+        metadata: BTreeMap::new(),
+    });
     snap.normalize();
 
     let snap_path = tmp.join("snap.json");
@@ -367,6 +387,28 @@ fn cli_list_filters_by_kind_source_filter_and_json() {
     assert!(empty_json.status.success());
     let empty_parsed: serde_json::Value = serde_json::from_slice(&empty_json.stdout).unwrap();
     assert_eq!(empty_parsed.as_array().unwrap().len(), 0);
+
+    // --kind image --source docker filters Docker container images
+    let docker_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--kind", "image", "--source", "docker"])
+        .output()
+        .unwrap();
+    assert!(docker_out.status.success());
+    let docker_stdout = String::from_utf8_lossy(&docker_out.stdout);
+    assert!(docker_stdout.contains("postgres"));
+    assert!(docker_stdout.contains("16-alpine"));
+    assert!(!docker_stdout.contains("alpine:3.20"));
+
+    // --kind image --source podman filters Podman container images
+    let podman_out = Command::new(bin_path())
+        .args(["list", snap_arg, "--kind", "image", "--source", "podman"])
+        .output()
+        .unwrap();
+    assert!(podman_out.status.success());
+    let podman_stdout = String::from_utf8_lossy(&podman_out.stdout);
+    assert!(podman_stdout.contains("alpine"));
+    assert!(podman_stdout.contains("3.20"));
+    assert!(!podman_stdout.contains("postgres"));
 
     // Invalid --kind rejected
     let bad_kind = Command::new(bin_path())

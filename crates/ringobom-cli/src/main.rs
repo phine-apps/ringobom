@@ -62,6 +62,8 @@ enum ComponentKindArg {
     Cli,
     #[value(name = "stray", alias = "stray-binary")]
     Stray,
+    #[value(name = "image", alias = "container-image")]
+    Image,
 }
 
 impl From<ComponentKindArg> for ComponentKind {
@@ -72,6 +74,7 @@ impl From<ComponentKindArg> for ComponentKind {
             ComponentKindArg::Formula => ComponentKind::BrewFormula,
             ComponentKindArg::Cli => ComponentKind::GlobalCli,
             ComponentKindArg::Stray => ComponentKind::StrayBinary,
+            ComponentKindArg::Image => ComponentKind::ContainerImage,
         }
     }
 }
@@ -94,6 +97,10 @@ enum InstallSourceArg {
     Cargo,
     #[value(name = "unmanaged-binary")]
     UnmanagedBinary,
+    #[value(name = "docker")]
+    Docker,
+    #[value(name = "podman")]
+    Podman,
     #[value(name = "unknown")]
     Unknown,
 }
@@ -109,6 +116,8 @@ impl From<InstallSourceArg> for InstallSource {
             InstallSourceArg::NpmGlobal => InstallSource::NpmGlobal,
             InstallSourceArg::Cargo => InstallSource::Cargo,
             InstallSourceArg::UnmanagedBinary => InstallSource::UnmanagedBinary,
+            InstallSourceArg::Docker => InstallSource::Docker,
+            InstallSourceArg::Podman => InstallSource::Podman,
             InstallSourceArg::Unknown => InstallSource::Unknown,
         }
     }
@@ -127,21 +136,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Scan OS apps, dev projects, and AI agent configs into snapshot.json and INVENTORY.md
+    /// Scan OS apps, container images, dev projects, and AI agent configs into snapshot.json and INVENTORY.md
     Scan {
         #[arg(short, long, default_value = ".")]
         output_dir: PathBuf,
         #[arg(long)]
         with_cve: bool,
     },
-    /// List installed apps, packages, and tools with their versions
+    /// List installed apps, packages, container images, and tools with their versions
     List {
         /// Path to snapshot.json (if omitted, runs a read-only live scan)
         snapshot: Option<PathBuf>,
-        /// Filter by component kind (app, cask, formula, cli, stray)
+        /// Filter by component kind (app, cask, formula, cli, stray, image)
         #[arg(long, value_enum)]
         kind: Option<ComponentKindArg>,
-        /// Filter by install source (manual, mas, brew-cask, brew-formula, etc.)
+        /// Filter by install source (manual, mas, brew-cask, brew-formula, docker, podman, etc.)
         #[arg(long, value_enum)]
         source: Option<InstallSourceArg>,
         /// Case-insensitive substring filter on name, bundle ID, or path
@@ -161,13 +170,13 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Audit a snapshot for risks (inline secrets, unpinned MCPs, CVEs)
+    /// Audit a snapshot for risks (inline secrets, unpinned MCPs, container tags, CVEs)
     Audit {
         snapshot: Option<PathBuf>,
         /// Minimum severity to display (defaults to --fail-on value if set, otherwise medium)
         #[arg(long, value_enum)]
         min_severity: Option<SeverityArg>,
-        /// Filter findings by category (e.g., vulnerability, ai_agent, os_app)
+        /// Filter findings by category (e.g., vulnerability, ai_agent, os_app, container)
         #[arg(long)]
         category: Option<String>,
         /// Exit with code 1 if any finding meets or exceeds this severity

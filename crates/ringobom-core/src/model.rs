@@ -220,6 +220,7 @@ pub enum ComponentKind {
     BrewCask,
     GlobalCli,
     StrayBinary,
+    ContainerImage,
 }
 
 impl ComponentKind {
@@ -230,6 +231,7 @@ impl ComponentKind {
             Self::BrewFormula => 2,
             Self::GlobalCli => 3,
             Self::StrayBinary => 4,
+            Self::ContainerImage => 5,
         }
     }
 
@@ -240,6 +242,7 @@ impl ComponentKind {
             Self::BrewCask => "brew_cask",
             Self::GlobalCli => "global_cli",
             Self::StrayBinary => "stray_binary",
+            Self::ContainerImage => "container_image",
         }
     }
 }
@@ -254,8 +257,11 @@ impl FromStr for ComponentKind {
             "formula" | "brew_formula" | "brew-formula" => Ok(Self::BrewFormula),
             "cli" | "global_cli" | "global-cli" => Ok(Self::GlobalCli),
             "stray" | "stray_binary" | "stray-binary" => Ok(Self::StrayBinary),
+            "image" | "container" | "container_image" | "container-image" | "docker" => {
+                Ok(Self::ContainerImage)
+            }
             other => bail!(
-                "invalid component kind '{other}' (expected app, cask, formula, cli, or stray)"
+                "invalid component kind '{other}' (expected app, cask, formula, cli, stray, or image)"
             ),
         }
     }
@@ -272,6 +278,8 @@ pub enum InstallSource {
     NpmGlobal,
     Cargo,
     UnmanagedBinary,
+    Docker,
+    Podman,
     Unknown,
 }
 
@@ -286,7 +294,9 @@ impl InstallSource {
             Self::NpmGlobal => 5,
             Self::Cargo => 6,
             Self::UnmanagedBinary => 7,
-            Self::Unknown => 8,
+            Self::Docker => 8,
+            Self::Podman => 9,
+            Self::Unknown => 10,
         }
     }
 
@@ -300,6 +310,8 @@ impl InstallSource {
             Self::NpmGlobal => "npm_global",
             Self::Cargo => "cargo",
             Self::UnmanagedBinary => "unmanaged_binary",
+            Self::Docker => "docker",
+            Self::Podman => "podman",
             Self::Unknown => "unknown",
         }
     }
@@ -318,6 +330,8 @@ impl FromStr for InstallSource {
             "npm_global" | "npm-global" => Ok(Self::NpmGlobal),
             "cargo" => Ok(Self::Cargo),
             "unmanaged_binary" | "unmanaged-binary" => Ok(Self::UnmanagedBinary),
+            "docker" => Ok(Self::Docker),
+            "podman" => Ok(Self::Podman),
             "unknown" => Ok(Self::Unknown),
             other => bail!("invalid install source '{other}'"),
         }

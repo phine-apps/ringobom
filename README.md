@@ -12,11 +12,12 @@
    - Homebrew (`formula` / `cask`) and manually installed `.app` bundles under `/Applications` (direct `Info.plist` parsing with Homebrew Cask deduplication)
    - User and system `LaunchAgents` / `LaunchDaemons` (`com.apple.*` excluded by default)
    - Unmanaged `$PATH` binaries under `~/.local/bin`, `~/bin`, and `/usr/local/bin` (automatically excluding Homebrew and known toolchains)
+   - Local container images from Docker (`docker images`) and Podman (`podman images`), with static audit checks for `:latest` and dangling images
    - macOS `.pkg` installer receipts (`pkgutil` + `/var/db/receipts/*.plist`, non-Apple packages only)
    - Editor / IDE extensions (VS Code, Cursor, Windsurf, Antigravity, Zed, and user-defined editors via YAML)
 2. **Developer Projects Layer**:
    - Lockfiles across local repositories (`uv.lock`, `package-lock.json`, `Cargo.lock`, etc.) and global developer toolchains (`uv tool`, `npm -g`, `cargo`)
-   - Optional CVE scanning via `trivy` (with automatic fallback to `osv-scanner`)
+   - Optional CVE scanning via `trivy` (`trivy fs` for projects with automatic fallback to `osv-scanner`, plus `trivy image --image-src <docker|podman>` for local container images)
 3. **AI Agent Layer**:
    - Static inspection of global (Claude Desktop, Claude Code, Codex TOML, Cursor, VS Code) and project-local (`.agents/`, etc.) MCP servers, skills, hooks, and instruction files
    - Static risk checks for unpinned versions (`npx -y`, `@latest`), missing local MCP targets (`ai:missing_mcp_target`), and inline secrets
@@ -45,9 +46,10 @@ ringobom scan --output-dir ./inventory
 # 2. Include CVE checks via Trivy (or OSV-Scanner fallback)
 ringobom scan --output-dir ./inventory --with-cve
 
-# 3. List installed apps/packages and their versions (from snapshot or live scan)
+# 3. List installed apps/packages/container images and their versions (from snapshot or live scan)
 ringobom list ./inventory/snapshot.json --source manual
 ringobom list --kind app --filter logi --json
+ringobom list --kind image --source docker
 
 # 4. Opt-in online check for latest versions (Sparkle, Mac App Store, Homebrew, Cask API)
 ringobom list ./inventory/snapshot.json --source manual --check-updates
