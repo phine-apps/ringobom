@@ -146,6 +146,35 @@ pub fn to_markdown(snapshot: &Snapshot) -> String {
         out.push(String::new());
     }
 
+    let container_images: Vec<_> = snapshot
+        .components
+        .iter()
+        .filter(|c| c.kind == ComponentKind::ContainerImage)
+        .collect();
+    if !container_images.is_empty() {
+        out.push("## Container Images".to_string());
+        out.push(String::new());
+        out.push("| Repository | Tag | Runtime | Digest / ID | Size |".to_string());
+        out.push("| :--- | :--- | :--- | :--- | :--- |".to_string());
+        for c in container_images {
+            let id_or_digest = c
+                .metadata
+                .get("digest")
+                .or_else(|| c.metadata.get("image_id"))
+                .map(String::as_str)
+                .unwrap_or("-");
+            out.push(format!(
+                "| `{}` | {} | {:?} | `{}` | {} |",
+                escape_md_cell(&c.name),
+                escape_md_cell(c.version.as_deref().unwrap_or("-")),
+                c.source,
+                escape_md_cell(id_or_digest),
+                escape_md_cell(c.metadata.get("size").map(String::as_str).unwrap_or("-"))
+            ));
+        }
+        out.push(String::new());
+    }
+
     if !snapshot.projects.is_empty() {
         out.push("## Dev Projects".to_string());
         out.push(String::new());

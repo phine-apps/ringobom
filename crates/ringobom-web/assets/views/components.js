@@ -8,6 +8,7 @@ const KIND_OPTIONS = [
   ["brew_formula", "Brew Formula"],
   ["global_cli", "Global CLI"],
   ["stray_binary", "Stray Binary"],
+  ["container_image", "Container Image"],
 ];
 
 const SOURCE_OPTIONS = [
@@ -20,6 +21,8 @@ const SOURCE_OPTIONS = [
   ["npm_global", "npm -g"],
   ["cargo", "Cargo"],
   ["unmanaged_binary", "Unmanaged Binary"],
+  ["docker", "Docker"],
+  ["podman", "Podman"],
   ["unknown", "Unknown"],
 ];
 
@@ -47,7 +50,7 @@ export async function renderComponents(root, ctx) {
         el("h1", { className: "page-title", text: "Components" }),
         el("p", {
           className: "page-subtitle",
-          text: "Installed apps, Homebrew packages, global CLIs, and unmanaged PATH binaries. Online update checks run only when clicked.",
+          text: "Installed apps, Homebrew packages, global CLIs, unmanaged PATH binaries, and local container images. Online update checks run only when clicked.",
         }),
       ]),
       checkUpdatesBtn,

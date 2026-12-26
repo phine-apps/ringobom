@@ -23,6 +23,7 @@ use chrono::Utc;
 
 use crate::collectors::ai_agent::AiAgentCollector;
 use crate::collectors::brew::BrewCollector;
+use crate::collectors::container_image::ContainerImageCollector;
 use crate::collectors::editor_ext::{EditorExtensionCollector, EditorExtensionProvider};
 use crate::collectors::launchd::LaunchdCollector;
 use crate::collectors::macos_app::MacOsAppCollector;
@@ -31,7 +32,7 @@ use crate::collectors::pkg_receipt::PkgReceiptCollector;
 use crate::collectors::project::{GlobalCliCollector, ProjectCollector};
 use crate::collectors::{Collector, CollectorContext, CommandRunner, SystemCommandRunner};
 use crate::config::Config;
-use crate::model::{CollectorCoverage, HostInfo, Snapshot};
+use crate::model::{CollectorCoverage, ComponentKind, HostInfo, InstallSource, Snapshot};
 use crate::redact::normalize_home_path;
 use crate::scanners::ScanOutcome;
 
@@ -93,6 +94,7 @@ pub fn run_component_scan_with_runner(
         Box::new(MacOsAppCollector),
         Box::new(GlobalCliCollector),
         Box::new(PathBinaryCollector),
+        Box::new(ContainerImageCollector),
     ];
 
     for collector in collectors {
@@ -170,6 +172,7 @@ pub fn run_scan_with_options(
         Box::new(LaunchdCollector),
         Box::new(ProjectCollector),
         Box::new(PathBinaryCollector),
+        Box::new(ContainerImageCollector),
         Box::new(PkgReceiptCollector),
         Box::new(EditorExtensionCollector::with_providers(
             options.extra_editor_providers,
@@ -239,6 +242,41 @@ pub fn run_scan_with_options(
                     snapshot.warnings.push(
                         "Neither `trivy` nor `osv-scanner` is installed; skipping CVE scan."
                             .to_string(),
+                    );
+                    break;
+                }
+                ScanOutcome::ProjectError(msg) => {
+                    snapshot.warnings.push(msg);
+                }
+            }
+        }
+
+        let image_targets: std::collections::BTreeSet<(String, &'static str)> = snapshot
+            .components
+            .iter()
+            .filter(|c| c.kind == ComponentKind::ContainerImage)
+            .filter_map(|c| {
+                let src = match c.source {
+                    InstallSource::Docker => "docker",
+                    InstallSource::Podman => "podman",
+                    _ => return None,
+                };
+                let image_ref = c
+                    .source_path
+                    .as_deref()
+                    .or_else(|| c.metadata.get("image_id").map(String::as_str))?;
+                Some((image_ref.to_string(), src))
+            })
+            .collect();
+
+        for (image_ref, image_src) in image_targets {
+            match scanners::scan_container_image_cves(runner, &image_ref, image_src, min_sev) {
+                ScanOutcome::Findings(cve_findings) => {
+                    snapshot.findings.extend(cve_findings);
+                }
+                ScanOutcome::ScannerNotInstalled => {
+                    snapshot.warnings.push(
+                        "`trivy` is not installed; skipping container image CVE scan.".to_string(),
                     );
                     break;
                 }

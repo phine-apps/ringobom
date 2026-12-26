@@ -250,6 +250,65 @@ pub fn scan_project_cves(
     }
 }
 
+fn is_safe_image_ref(image_ref: &str) -> bool {
+    if image_ref.is_empty() || image_ref.starts_with('-') {
+        return false;
+    }
+    !image_ref
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Scans a local Docker or Podman container image for CVEs using `trivy image`.
+/// Passes `--image-src <docker|podman>` so Trivy inspects local runtime storage without pulling,
+/// and separates the image reference with `--` to prevent CLI flag injection.
+pub fn scan_container_image_cves(
+    runner: &dyn CommandRunner,
+    image_ref: &str,
+    image_src: &str,
+    min_severity: Severity,
+) -> ScanOutcome {
+    if !matches!(image_src, "docker" | "podman") {
+        return ScanOutcome::ProjectError(format!(
+            "unsupported container image source '{image_src}'; skipping trivy image scan"
+        ));
+    }
+    if !is_safe_image_ref(image_ref) {
+        return ScanOutcome::ProjectError(
+            "rejected unsafe container image reference for trivy image scan".to_string(),
+        );
+    }
+
+    match runner.run(
+        "trivy",
+        &[
+            "image",
+            "--format",
+            "json",
+            "--scanners",
+            "vuln",
+            "--quiet",
+            "--image-src",
+            image_src,
+            "--",
+            image_ref,
+        ],
+    ) {
+        Ok(out) if out.success() => match parse_trivy_json(&out.stdout, image_ref, min_severity) {
+            Ok(findings) => ScanOutcome::Findings(findings),
+            Err(e) => ScanOutcome::ProjectError(format!(
+                "failed to parse trivy image output for {image_ref}: {e}"
+            )),
+        },
+        Ok(out) => ScanOutcome::ProjectError(format!(
+            "trivy image failed for {image_ref} (status {})",
+            out.status_code
+        )),
+        Err(CommandError::NotFound) => ScanOutcome::ScannerNotInstalled,
+        Err(err) => ScanOutcome::ProjectError(format!("trivy image error for {image_ref}: {err}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +390,56 @@ mod tests {
             ScanOutcome::Findings(findings) => {
                 assert_eq!(findings.len(), 1);
                 assert_eq!(findings[0].rule_id, "cve:GHSA-demo-1234");
+            }
+            other => panic!("expected Findings, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scans_docker_and_podman_images_with_image_src_flag() {
+        struct ImageTrivyRunner;
+        impl CommandRunner for ImageTrivyRunner {
+            fn run(
+                &self,
+                program: &str,
+                args: &[&str],
+            ) -> std::result::Result<CommandOutput, CommandError> {
+                assert_eq!(program, "trivy");
+                assert_eq!(args[0], "image");
+                let src_idx = args.iter().position(|a| *a == "--image-src").unwrap();
+                let src = args[src_idx + 1];
+                let target_pkg = if src == "podman" { "openssl" } else { "musl" };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: format!(
+                        r#"{{"Results":[{{"Target":"alpine 3.19","Vulnerabilities":[{{"VulnerabilityID":"CVE-2026-9999","PkgName":"{target_pkg}","InstalledVersion":"1.0","FixedVersion":"1.1","Severity":"CRITICAL"}}]}}]}}"#
+                    ),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let docker_res = scan_container_image_cves(
+            &ImageTrivyRunner,
+            "postgres:16-alpine",
+            "docker",
+            Severity::High,
+        );
+        match docker_res {
+            ScanOutcome::Findings(f) => {
+                assert_eq!(f.len(), 1);
+                assert_eq!(f[0].rule_id, "cve:CVE-2026-9999");
+                assert!(f[0].target.starts_with("postgres:16-alpine:musl"));
+            }
+            other => panic!("expected Findings, got {other:?}"),
+        }
+
+        let podman_res =
+            scan_container_image_cves(&ImageTrivyRunner, "alpine:3.19", "podman", Severity::High);
+        match podman_res {
+            ScanOutcome::Findings(f) => {
+                assert_eq!(f.len(), 1);
+                assert!(f[0].target.starts_with("alpine:3.19:openssl"));
             }
             other => panic!("expected Findings, got {other:?}"),
         }

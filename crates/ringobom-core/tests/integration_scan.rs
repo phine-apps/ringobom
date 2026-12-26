@@ -51,6 +51,51 @@ impl CommandRunner for FixtureRunner {
                 stdout: "com.apple.pkg.Core\nus.zoom.pkg.videomeeting\n".to_string(),
                 stderr: String::new(),
             }),
+            ("docker", ["images", ..]) => Ok(CommandOutput {
+                status_code: 0,
+                stdout: concat!(
+                    r#"{"ID":"sha256:111111111111","Repository":"postgres","Tag":"16-alpine","Digest":"sha256:aaaa","Size":"240MB","CreatedAt":"2026-12-01 12:00:00 +0900 JST"}"#,
+                    "\n",
+                    r#"{"ID":"sha256:222222222222","Repository":"nginx","Tag":"latest","Digest":"<none>","Size":"187MB","CreatedAt":"2026-12-02 12:00:00 +0900 JST"}"#,
+                    "\n",
+                    r#"{"ID":"sha256:333333333333","Repository":"<none>","Tag":"<none>","Digest":"<none>","Size":"12MB","CreatedAt":"2026-12-03 12:00:00 +0900 JST"}"#,
+                    "\n"
+                )
+                .to_string(),
+                stderr: String::new(),
+            }),
+            ("podman", ["images", ..]) => Ok(CommandOutput {
+                status_code: 0,
+                stdout: r#"[{"Id":"abcdef1234567890","Names":["docker.io/library/alpine:3.19"],"Digest":"sha256:bbbb","Size":7800000,"CreatedAt":"2026-12-10T01:02:03Z"}]"#.to_string(),
+                stderr: String::new(),
+            }),
+            (
+                "trivy",
+                ["image", .., "--image-src", "docker", "--", "postgres:16-alpine"],
+            ) => {
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: r#"{
+                      "Results": [{
+                        "Target": "postgres:16-alpine (alpine 3.20)",
+                        "Vulnerabilities": [{
+                          "VulnerabilityID": "CVE-2026-8888",
+                          "PkgName": "openssl",
+                          "InstalledVersion": "3.1.0",
+                          "FixedVersion": "3.1.4",
+                          "Severity": "CRITICAL"
+                        }]
+                      }]
+                    }"#
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            }
+            ("trivy", ["image", ..]) => Ok(CommandOutput {
+                status_code: 0,
+                stdout: r#"{"Results":[]}"#.to_string(),
+                stderr: String::new(),
+            }),
             ("trivy", [.., target]) if target.ends_with("broken-proj") => Ok(CommandOutput {
                 status_code: 1,
                 stdout: String::new(),
@@ -232,7 +277,21 @@ fn end_to_end_scan_is_deterministic_redacts_secrets_and_exports_cyclonedx() {
     assert_eq!(snap1.pkg_receipts[0].package_id, "us.zoom.pkg.videomeeting");
     assert_eq!(snap1.editor_extensions.len(), 1);
     assert_eq!(snap1.editor_extensions[0].id, "rust-lang.rust-analyzer");
-    assert_eq!(snap1.coverage.len(), 8);
+    assert_eq!(snap1.coverage.len(), 9);
+
+    // Verify Docker and Podman container image collection
+    assert!(snap1.components.iter().any(|c| {
+        c.name == "postgres"
+            && c.kind == ComponentKind::ContainerImage
+            && c.source == InstallSource::Docker
+            && c.version.as_deref() == Some("16-alpine")
+    }));
+    assert!(snap1.components.iter().any(|c| {
+        c.name == "docker.io/library/alpine"
+            && c.kind == ComponentKind::ContainerImage
+            && c.source == InstallSource::Podman
+            && c.version.as_deref() == Some("3.19")
+    }));
 
     // Verify project, MCP, skill, hook, instruction, and LaunchAgent discovery
     assert_eq!(snap1.projects.len(), 2);
@@ -246,7 +305,7 @@ fn end_to_end_scan_is_deterministic_redacts_secrets_and_exports_cyclonedx() {
         Some("~/bin/helper")
     );
 
-    // Verify per-project CVE error warned on broken-proj but continued to scan demo-trader
+    // Verify per-project CVE error warned on broken-proj but continued to scan demo-trader & container images
     assert!(
         snap1
             .warnings
@@ -259,8 +318,14 @@ fn end_to_end_scan_is_deterministic_redacts_secrets_and_exports_cyclonedx() {
             .iter()
             .any(|f| f.rule_id == "cve:CVE-2026-9999" && f.severity == Severity::High)
     );
+    assert!(
+        snap1
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "cve:CVE-2026-8888" && f.severity == Severity::Critical)
+    );
 
-    // Verify audit findings (inline secret = HIGH, unpinned MCP = MEDIUM, manual app = LOW, stray = INFO)
+    // Verify audit findings (inline secret = HIGH, unpinned MCP/container tag = MEDIUM, manual app/dangling = LOW, stray = INFO)
     assert!(
         snap1
             .findings
@@ -272,6 +337,18 @@ fn end_to_end_scan_is_deterministic_redacts_secrets_and_exports_cyclonedx() {
             .findings
             .iter()
             .any(|f| f.rule_id == "ai:unpinned_mcp_version" && f.severity == Severity::Medium)
+    );
+    assert!(
+        snap1
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "container:unpinned_tag" && f.severity == Severity::Medium)
+    );
+    assert!(
+        snap1
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "container:dangling_image" && f.severity == Severity::Low)
     );
     assert!(
         snap1
@@ -294,19 +371,27 @@ fn end_to_end_scan_is_deterministic_redacts_secrets_and_exports_cyclonedx() {
         assert!(!output.contains("sk-proj-super-secret-value-999999"));
     }
 
-    // Verify Markdown includes v0.2 sections
+    // Verify Markdown includes v0.2 and container image sections
     assert!(md_out.contains("## Scan Coverage"));
     assert!(md_out.contains("## Unmanaged PATH Binaries"));
+    assert!(md_out.contains("## Container Images"));
     assert!(md_out.contains("## Editor Extensions"));
     assert!(md_out.contains("## macOS Installer Receipts (.pkg)"));
     assert!(md_out.contains("## Hook Files"));
     assert!(md_out.contains("## Instruction Files"));
     assert!(md_out.contains("## Warnings"));
 
-    // Verify CycloneDX 1.6 structure with MCP servers in top-level services[]
+    // Verify CycloneDX 1.6 structure with MCP servers in top-level services[] and container images as type=container
     let cdx_val: serde_json::Value = serde_json::from_str(&cdx_out).unwrap();
     assert_eq!(cdx_val["bomFormat"], "CycloneDX");
     assert_eq!(cdx_val["specVersion"], "1.6");
+    assert!(
+        cdx_val["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "postgres" && c["type"] == "container")
+    );
     assert_eq!(cdx_val["services"].as_array().unwrap().len(), 1);
     assert_eq!(cdx_val["services"][0]["name"], "mcp:unpinned-demo");
 

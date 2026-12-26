@@ -64,6 +64,7 @@ pub fn to_cyclonedx_json(snapshot: &Snapshot) -> Result<String> {
                 "application"
             }
             ComponentKind::BrewFormula | ComponentKind::GlobalCli => "library",
+            ComponentKind::ContainerImage => "container",
         };
         let mut properties = vec![CdxProperty {
             name: "ringobom:source".to_string(),
@@ -74,6 +75,20 @@ pub fn to_cyclonedx_json(snapshot: &Snapshot) -> Result<String> {
                 name: "macos:bundle_id".to_string(),
                 value: bid.clone(),
             });
+        }
+        if c.kind == ComponentKind::ContainerImage {
+            if let Some(digest) = c.metadata.get("digest") {
+                properties.push(CdxProperty {
+                    name: "ringobom:image_digest".to_string(),
+                    value: digest.clone(),
+                });
+            }
+            if let Some(image_id) = c.metadata.get("image_id") {
+                properties.push(CdxProperty {
+                    name: "ringobom:image_id".to_string(),
+                    value: image_id.clone(),
+                });
+            }
         }
         components.push(CdxComponent {
             component_type,
@@ -181,5 +196,35 @@ mod tests {
         assert_eq!(val["components"][0]["type"], "library");
         assert_eq!(val["services"].as_array().unwrap().len(), 1);
         assert_eq!(val["services"][0]["name"], "mcp:demo-mcp");
+    }
+
+    #[test]
+    fn exports_container_image_as_cyclonedx_container_with_digest() {
+        let mut snap = Snapshot::new(HostInfo::default(), Utc::now());
+        let mut meta = BTreeMap::new();
+        meta.insert("digest".into(), "sha256:aaaa".into());
+        meta.insert("image_id".into(), "sha256:1111".into());
+        snap.components.push(Component {
+            name: "postgres".into(),
+            kind: ComponentKind::ContainerImage,
+            source: InstallSource::Docker,
+            version: Some("16-alpine".into()),
+            bundle_id: None,
+            source_path: Some("postgres:16-alpine".into()),
+            has_auto_updater: None,
+            metadata: meta,
+        });
+
+        let json_str = to_cyclonedx_json(&snap).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(val["components"][0]["type"], "container");
+        assert_eq!(val["components"][0]["name"], "postgres");
+        assert_eq!(val["components"][0]["version"], "16-alpine");
+        let props = val["components"][0]["properties"].as_array().unwrap();
+        assert!(
+            props
+                .iter()
+                .any(|p| p["name"] == "ringobom:image_digest" && p["value"] == "sha256:aaaa")
+        );
     }
 }

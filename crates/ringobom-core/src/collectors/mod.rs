@@ -1,5 +1,6 @@
 pub mod ai_agent;
 pub mod brew;
+pub mod container_image;
 pub mod editor_ext;
 pub mod launchd;
 pub mod macos_app;

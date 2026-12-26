@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::model::{AuditFinding, InstallSource, Scope, Severity, Snapshot, finding_entity_id};
+use crate::model::{
+    AuditFinding, ComponentKind, InstallSource, Scope, Severity, Snapshot, finding_entity_id,
+};
 
 /// Filter criteria for querying `AuditFinding` entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,7 +101,42 @@ pub fn resolve_finding_target_id(snapshot: &Snapshot, finding: &AuditFinding) ->
         }
     }
 
-    // 2. Project vulnerability findings: "<project_name>:<pkg> (<lockfile>)"
+    // 2. Container image CVE findings: "<image_ref>:<pkg> (<trivy_target>)"
+    // Checked before project findings because container references (e.g. "postgres:16-alpine")
+    // contain ':' or '@' and must not be shadowed by a same-named local project ("postgres").
+    if finding.category.eq_ignore_ascii_case("vulnerability") || finding.rule_id.starts_with("cve:")
+    {
+        let image_matches: Vec<_> = snapshot
+            .components
+            .iter()
+            .filter(|c| {
+                c.kind == ComponentKind::ContainerImage
+                    && c.source_path.as_deref().is_some_and(|sp| {
+                        (sp.contains(':') || sp.contains('@'))
+                            && target
+                                .strip_prefix(sp)
+                                .is_some_and(|rest| rest.starts_with(':'))
+                    })
+            })
+            .collect();
+        if let Some(max_len) = image_matches
+            .iter()
+            .filter_map(|c| c.source_path.as_deref().map(str::len))
+            .max()
+        {
+            let best: Vec<_> = image_matches
+                .into_iter()
+                .filter(|c| c.source_path.as_deref().map_or(0, str::len) == max_len)
+                .collect();
+            if best.len() == 1 {
+                return Some(best[0].entity_id());
+            }
+            // Ambiguous match across multiple runtimes (e.g. same repo:tag in both Docker and Podman).
+            return None;
+        }
+    }
+
+    // 3. Project vulnerability findings: "<project_name>:<pkg> (<lockfile>)"
     if (finding.category.eq_ignore_ascii_case("vulnerability")
         || finding.rule_id.starts_with("cve:"))
         && let Some((project_name, tail)) = target.split_once(':')
@@ -135,7 +172,7 @@ pub fn resolve_finding_target_id(snapshot: &Snapshot, finding: &AuditFinding) ->
         }
     }
 
-    // 3. Component findings: exact source_path match, then unique name match
+    // 4. Component findings: exact source_path match, then unique name match
     if let Some(comp) = snapshot
         .components
         .iter()
@@ -419,6 +456,41 @@ pub fn run_static_audit(snapshot: &mut Snapshot, home_dir: &Path) {
                 ),
             });
         }
+
+        if comp.kind == ComponentKind::ContainerImage {
+            let target = comp
+                .source_path
+                .clone()
+                .unwrap_or_else(|| comp.name.clone());
+            if comp.version.as_deref() == Some("latest") {
+                findings.push(AuditFinding {
+                    rule_id: "container:unpinned_tag".to_string(),
+                    severity: Severity::Medium,
+                    category: "container".to_string(),
+                    target: target.clone(),
+                    message: format!("Container image '{target}' uses mutable ':latest' tag."),
+                    remediation: Some(
+                        "Pin an explicit version tag or immutable image digest (name@sha256:...) for reproducible builds."
+                            .to_string(),
+                    ),
+                });
+            }
+            if comp.metadata.get("dangling").map(String::as_str) == Some("true") {
+                findings.push(AuditFinding {
+                    rule_id: "container:dangling_image".to_string(),
+                    severity: Severity::Low,
+                    category: "container".to_string(),
+                    target: target.clone(),
+                    message: format!(
+                        "Dangling (untagged) container image '{target}' remains in local storage."
+                    ),
+                    remediation: Some(
+                        "Remove unused dangling images with 'docker image prune' or 'podman image prune'."
+                            .to_string(),
+                    ),
+                });
+            }
+        }
     }
 
     snapshot.findings.extend(findings);
@@ -635,5 +707,103 @@ mod tests {
         assert_eq!(exact_low.findings.len(), 1);
         assert_eq!(exact_low.findings[0].finding.severity, Severity::Low);
         assert_eq!(exact_low.hidden_count, 1);
+    }
+
+    #[test]
+    fn flags_container_latest_and_dangling_and_resolves_container_cve_targets() {
+        let home = PathBuf::from("/tmp/ringobom_nonexistent_home_for_container_audit");
+        let mut snap = Snapshot::new(HostInfo::default(), Utc::now());
+
+        let mut dangling_meta = std::collections::BTreeMap::new();
+        dangling_meta.insert("dangling".into(), "true".into());
+        dangling_meta.insert("image_id".into(), "sha256:deadbeef".into());
+
+        snap.components.push(crate::model::Component {
+            name: "nginx".into(),
+            kind: ComponentKind::ContainerImage,
+            source: InstallSource::Docker,
+            version: Some("latest".into()),
+            bundle_id: None,
+            source_path: Some("nginx:latest".into()),
+            has_auto_updater: None,
+            metadata: std::collections::BTreeMap::new(),
+        });
+        snap.components.push(crate::model::Component {
+            name: "<none>".into(),
+            kind: ComponentKind::ContainerImage,
+            source: InstallSource::Podman,
+            version: None,
+            bundle_id: None,
+            source_path: Some("sha256:deadbeef".into()),
+            has_auto_updater: None,
+            metadata: dangling_meta,
+        });
+        snap.components.push(crate::model::Component {
+            name: "localhost:5000/app".into(),
+            kind: ComponentKind::ContainerImage,
+            source: InstallSource::Docker,
+            version: Some("1.0".into()),
+            bundle_id: None,
+            source_path: Some("localhost:5000/app:1.0".into()),
+            has_auto_updater: None,
+            metadata: std::collections::BTreeMap::new(),
+        });
+        snap.findings.push(AuditFinding {
+            rule_id: "cve:CVE-2026-1111".into(),
+            severity: Severity::High,
+            category: "vulnerability".into(),
+            target: "localhost:5000/app:1.0:openssl (alpine 3.20)".into(),
+            message: "CVE-2026-1111 in openssl".into(),
+            remediation: None,
+        });
+
+        run_static_audit(&mut snap, &home);
+
+        let container_res = filter_findings(
+            &snap,
+            &AuditFilter {
+                severity: None,
+                min_severity: None,
+                category: Some("container".into()),
+                rule_id: None,
+            },
+        );
+        assert_eq!(container_res.findings.len(), 2);
+        let unpinned = container_res
+            .findings
+            .iter()
+            .find(|m| m.finding.rule_id == "container:unpinned_tag")
+            .unwrap();
+        assert_eq!(unpinned.finding.severity, Severity::Medium);
+        assert_eq!(
+            unpinned.target_entity_id.as_deref(),
+            Some("component:container_image:docker:nginx:nginx:latest")
+        );
+
+        let dangling = container_res
+            .findings
+            .iter()
+            .find(|m| m.finding.rule_id == "container:dangling_image")
+            .unwrap();
+        assert_eq!(dangling.finding.severity, Severity::Low);
+        assert_eq!(
+            dangling.target_entity_id.as_deref(),
+            Some("component:container_image:podman:<none>:sha256:deadbeef")
+        );
+
+        let vuln_res = filter_findings(
+            &snap,
+            &AuditFilter {
+                severity: None,
+                min_severity: None,
+                category: Some("vulnerability".into()),
+                rule_id: None,
+            },
+        );
+        assert_eq!(vuln_res.findings.len(), 1);
+        assert_eq!(
+            vuln_res.findings[0].target_entity_id.as_deref(),
+            Some("component:container_image:docker:localhost:5000/app:localhost:5000/app:1.0")
+        );
     }
 }
